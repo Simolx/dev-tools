@@ -1,0 +1,242 @@
+# syntax=docker/sandbox-kit:3
+schemaVersion: "3"
+kind: mixin
+displayName: Pi environment
+description: "Pi Agent environment for Docker Sandboxes: custom model gateway, baseline Pi packages, skills, statusline, and language toolchains."
+version: "0.1.0"
+requires: ["pi"]
+
+build: |
+  FROM scratch
+  COPY hooks/ /opt/pi-env/hooks/
+  COPY skills/ /opt/pi-env/skills/
+  COPY prompts/ /opt/pi-env/prompts/
+  COPY statusline/ /opt/pi-env/statusline/
+
+args:
+  gatewayHost:
+    required: true
+    pattern: '^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$'
+    description: Gateway hostname without scheme, port, or path
+    env: PI_ENV_GATEWAY_HOST
+  gatewayPort:
+    default: "443"
+    pattern: '^[0-9]{1,5}$'
+    description: Gateway port
+    env: PI_ENV_GATEWAY_PORT
+  gatewayBaseUrl:
+    required: true
+    pattern: '^https?://[^[:space:]"\\]+$'
+    description: Full OpenAI-compatible base URL, usually ending in /v1
+    env: PI_ENV_GATEWAY_BASE_URL
+  api:
+    default: openai-completions
+    enum:
+      - openai-completions
+      - openai-responses
+      - anthropic-messages
+      - google-generative-ai
+      - mistral-conversations
+    description: Pi API type for the gateway
+    env: PI_ENV_API
+  allowInsecureHttp:
+    default: "false"
+    enum: ["false", "true"]
+    description: Allow http:// gatewayBaseUrl (requires secret.allowPlaintextHTTP on the host)
+    env: PI_ENV_ALLOW_INSECURE_HTTP
+  providerId:
+    default: gateway
+    pattern: '^[a-z][a-z0-9_-]*$'
+    description: Pi provider ID (Orca model IDs are providerId/modelId)
+    env: PI_ENV_PROVIDER_ID
+  modelId:
+    required: true
+    pattern: '^[^[:space:]"\\]+$'
+    description: Exact model ID sent to the gateway
+    env: PI_ENV_MODEL_ID
+  defaultModelId:
+    default: ""
+    pattern: '^([^[:space:]"\\]+)?$'
+    description: Default model ID (empty uses modelId)
+    env: PI_ENV_DEFAULT_MODEL_ID
+  apiKeyEnv:
+    default: PI_GATEWAY_API_KEY
+    pattern: '^[A-Z][A-Z0-9_]*$'
+    description: Sandbox environment variable holding the proxy-managed API key placeholder
+    env: PI_ENV_API_KEY_ENV
+  authHeader:
+    default: auto
+    enum: [auto, "true", "false"]
+    description: Write provider authHeader (Authorization Bearer) when true/false
+    env: PI_ENV_AUTH_HEADER
+  extraModelsJson:
+    default: ""
+    description: Optional single-line JSON array of extra model objects for the same provider
+    env: PI_ENV_EXTRA_MODELS_JSON
+  thinkingLevelMapJson:
+    default: ""
+    description: Optional single-line JSON object for the primary model thinkingLevelMap
+    env: PI_ENV_THINKING_LEVEL_MAP_JSON
+  contextWindow:
+    default: ""
+    pattern: '^(|[0-9]+)$'
+    description: Context window override (empty probes the gateway then falls back to 128000)
+    env: PI_ENV_CONTEXT_WINDOW
+  maxTokens:
+    default: ""
+    pattern: '^(|[0-9]+)$'
+    description: Max output tokens override (empty probes the gateway then falls back to 16384)
+    env: PI_ENV_MAX_TOKENS
+  reasoning:
+    default: auto
+    enum: [auto, "true", "false"]
+    description: Reasoning support override (auto probes the gateway then falls back to false)
+    env: PI_ENV_REASONING
+  input:
+    default: text
+    enum: [text, text+image]
+    description: Model input modalities
+    env: PI_ENV_INPUT
+  defaultThinkingLevel:
+    default: medium
+    enum: [off, minimal, low, medium, high, xhigh, max]
+    description: Pi default thinking level
+    env: PI_ENV_DEFAULT_THINKING_LEVEL
+  compactionReserveTokens:
+    default: ""
+    pattern: '^(|[0-9]+)$'
+    description: Compaction reserve tokens (empty uses 25% of the final context window)
+    env: PI_ENV_COMPACTION_RESERVE_TOKENS
+  packageProfile:
+    default: baseline
+    enum: [baseline, minimal]
+    description: baseline installs Pi packages, skills and tools; minimal keeps model/rules/toolchain only
+    env: PI_ENV_PACKAGE_PROFILE
+
+capabilities:
+  - type: com.docker.sandbox/network-policy@1
+    config:
+      install:
+        allow:
+          - deb.debian.org:80
+          - dhi.io:80
+          - registry.npmjs.org:443
+          - pypi.org:443
+          - files.pythonhosted.org:443
+          - nodejs.org:443
+          - github.com:443
+          - codeload.github.com:443
+          - objects.githubusercontent.com:443
+          - release-assets.githubusercontent.com:443
+          - sh.rustup.rs:443
+          - static.rust-lang.org:443
+          - '${{ kit.args.gatewayHost }}:${{ kit.args.gatewayPort }}'
+      runtime:
+        allow:
+          - '${{ kit.args.gatewayHost }}:${{ kit.args.gatewayPort }}'
+          - registry.npmjs.org:443
+          - pi.dev:443
+  - type: com.docker.sandbox/volume@1
+    config:
+      path: /home/agent/.pi/agent
+      size: 2g
+  - type: com.docker.sandbox/lifecycle@1
+    config:
+      install:
+        - command: ["sh", "/opt/pi-env/hooks/install-system.sh"]
+          user: "0"
+          description: Install Python, build tools, and fix agent directory ownership
+        - command: ["sh", "/opt/pi-env/hooks/install-agent.sh"]
+          user: agent
+          env:
+            - PI_ENV_GATEWAY_HOST
+            - PI_ENV_GATEWAY_PORT
+            - PI_ENV_GATEWAY_BASE_URL
+            - PI_ENV_API
+            - PI_ENV_ALLOW_INSECURE_HTTP
+            - PI_ENV_PROVIDER_ID
+            - PI_ENV_MODEL_ID
+            - PI_ENV_DEFAULT_MODEL_ID
+            - PI_ENV_API_KEY_ENV
+            - PI_ENV_AUTH_HEADER
+            - PI_ENV_EXTRA_MODELS_JSON
+            - PI_ENV_THINKING_LEVEL_MAP_JSON
+            - PI_ENV_CONTEXT_WINDOW
+            - PI_ENV_MAX_TOKENS
+            - PI_ENV_REASONING
+            - PI_ENV_INPUT
+            - PI_ENV_DEFAULT_THINKING_LEVEL
+            - PI_ENV_COMPACTION_RESERVE_TOKENS
+            - PI_ENV_PACKAGE_PROFILE
+            - '${{ kit.args.apiKeyEnv }}'
+            - HTTP_PROXY
+            - HTTPS_PROXY
+            - NO_PROXY
+            - http_proxy
+            - https_proxy
+            - no_proxy
+          description: Install Poetry, fnm/Node, Rust, tools, skills, statusline, and Pi configuration
+      startup:
+        - command: ["bash", "-c", "node /opt/pi-env/hooks/refresh-config.mjs"]
+          user: agent
+          env:
+            - PI_ENV_GATEWAY_HOST
+            - PI_ENV_GATEWAY_PORT
+            - PI_ENV_GATEWAY_BASE_URL
+            - PI_ENV_API
+            - PI_ENV_ALLOW_INSECURE_HTTP
+            - PI_ENV_PROVIDER_ID
+            - PI_ENV_MODEL_ID
+            - PI_ENV_DEFAULT_MODEL_ID
+            - PI_ENV_API_KEY_ENV
+            - PI_ENV_AUTH_HEADER
+            - PI_ENV_EXTRA_MODELS_JSON
+            - PI_ENV_THINKING_LEVEL_MAP_JSON
+            - PI_ENV_CONTEXT_WINDOW
+            - PI_ENV_MAX_TOKENS
+            - PI_ENV_REASONING
+            - PI_ENV_INPUT
+            - PI_ENV_DEFAULT_THINKING_LEVEL
+            - PI_ENV_COMPACTION_RESERVE_TOKENS
+            - PI_ENV_PACKAGE_PROFILE
+            - '${{ kit.args.apiKeyEnv }}'
+            - HTTP_PROXY
+            - HTTPS_PROXY
+            - NO_PROXY
+            - http_proxy
+            - https_proxy
+            - no_proxy
+          description: Refresh model metadata from the gateway when credentials are available
+  - type: com.docker.sandbox/agent-context@2
+    config:
+      delivery: inline
+      content: |
+        ## 全局规则（Pi 环境）
+
+        ### Python 依赖管理
+
+        任何项目需要执行 Python 命令或运行 Python 文件时，遵守以下规则：
+
+        - 禁止将依赖包安装到全局/系统 Python 环境：不使用裸 `pip install`、`pip3 install`、`python -m pip install`（不带虚拟环境的调用一律视为全局安装）。
+        - 禁止用 `pip install --user`、conda 装进 base 环境等方式绕过。
+        - 项目已有 `pyproject.toml`（Poetry 或 PEP 621 `[project]` 格式均可）：添加依赖用 `poetry add <package>`；安装已有依赖用 `poetry install`。
+        - 项目没有 Poetry 配置：先 `poetry init`（非交互），再 `poetry add`。
+        - 运行 Python 一律走项目虚拟环境：`poetry run python <script.py>`、`poetry run pytest`、`poetry run <command>`；长交互调试可用 `poetry shell`。
+        - 例外：确需全局可用的命令行工具（如 CLI 工具）用 `pipx install <tool>`，而非全局 pip。
+        - 本环境事实：系统 `python3` 为 Debian 13 的 3.13；默认 Python 版本/环境管理用 Poetry（`poetry python install <version>`、`poetry env use <version>`、`poetry install`、`poetry run`；项目 `.venv` 位于项目目录）；`uv` 可用（仅作解释器回退/可选）；无 conda/anaconda；多包 monorepo 中各子项目依赖加到各自 `pyproject.toml`，不要互相污染。
+        - 缺失系统库可用 `sudo apt-get update && sudo apt-get install -y <pkg>`（常见：`libpq-dev`、`libxml2-dev`、`libxslt1-dev`、`libjpeg-dev`、`zlib1g-dev`、`cmake`）；测试服务可用沙箱内 Docker（若镜像提供）或 apt 安装 postgresql-client/redis-tools。
+
+        ### Node.js / Rust / 其他语言
+
+        - Node.js 默认版本管理用 fnm：`fnm install <version>`、`fnm use <version>`、`fnm default <version>`、`fnm list`；项目可用 `.node-version`/`.nvmrc` + `fnm use` 切换；pnpm/yarn 用 `corepack enable` 或 `npm install -g`。
+        - Rust 工具链已安装（rustc/cargo/rustup、clippy、rustfmt、rust-analyzer）：用 `cargo build/test/clippy/fmt`；其他版本用 `rustup toolchain install <version>`。
+        - 其他语言（Go、Java、Ruby、PHP、.NET 等）按项目工具链在沙箱内动态安装（apt/DHI、npm、pipx、go install、rustup/cargo、gem、composer、dotnet）；语言服务器放入 PATH 供 pi-lens 发现。
+        - 被网络策略阻止时，请用户执行 `sbx policy allow network --sandbox <name> <host>`；系统级安装不跨 `sbx rm`，需要长期保留时写入 kit 钩子或 companion mixin。
+
+        ### 通用约定
+
+        - 不打印、复制或提交密钥/令牌；网关密钥由宿主机代理注入，沙箱内只有占位符。
+        - 大改动先调研并给出方案/计划，再实现；实现后运行相关测试并如实报告结果。
+        - code review 按可用技能输出严重级别、证据与建议；优先使用 `/review`、`/skill:code-review`、`/skill:open-code-review`、`/skill:security-audit`。
+        - 提交前检查 `git diff`；不要修改挂载工作区之外的宿主文件。
+        - 若项目存在 `.remember/remember.md`，会话开始先读取作为上次会话交接。

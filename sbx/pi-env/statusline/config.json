@@ -1,0 +1,43 @@
+{
+  "version": 1,
+  "enabled": true,
+  "preset": "powerline",
+  "icons": "ascii",
+  "separator": "pipe",
+  "pathMode": "basename",
+  "modelDisplay": "name",
+  "contextDisplay": "bar",
+  "spacing": 1,
+  "segments": [
+    { "id": "model", "enabled": true },
+    { "id": "thinking", "enabled": true },
+    { "id": "speed", "enabled": true },
+    { "id": "context", "enabled": true },
+    { "id": "quota", "enabled": false },
+    { "id": "directory", "enabled": true },
+    { "id": "git", "enabled": true },
+    { "id": "cost", "enabled": false },
+    { "id": "input", "enabled": false },
+    { "id": "output", "enabled": false },
+    { "id": "session", "enabled": true },
+    { "id": "toolTotal", "enabled": true },
+    { "id": "tokens", "enabled": true },
+    { "id": "cacheRead", "enabled": false },
+    { "id": "cacheWrite", "enabled": false },
+    { "id": "statuses", "enabled": true }
+  ],
+  "runtime": {
+    "enabled": true,
+    "status": true,
+    "tools": true,
+    "noContent": true,
+    "noContentSeconds": 10,
+    "avg": true,
+    "cache": true,
+    "counts": true,
+    "retainSummary": true,
+    "toolsMaxVisible": 4,
+    "skills": true,
+    "skillsMaxVisible": 4
+  }
+}
