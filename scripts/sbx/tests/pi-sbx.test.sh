@@ -10,6 +10,7 @@ trap 'rm -rf "$TMP"' EXIT
 WS="$TMP/workspace"
 mkdir -p "$WS"
 STUB="$TMP/bin/sbx"
+HC_STUB="$TMP/bin/hc"
 mkdir -p "$TMP/bin"
 
 cat > "$STUB" <<'STUB'
@@ -110,13 +111,28 @@ JSON
     fi
     ;;
   volume)
-    echo "/home/agent/.pi/agent  2g"
+    if [ "${2:-}" = "ls" ] && [ "${3:-}" = "-q" ]; then
+      if [ "${SBX_STUB_VOLUME_LS_FAIL:-0}" = "1" ]; then
+        echo "error: volume list failed" >&2
+        exit 2
+      elif [ "${SBX_STUB_VOLUMES_EMPTY:-0}" = "1" ]; then
+        :
+      else
+        echo "sandbox-volume-test"
+      fi
+    else
+      echo "/home/agent/.pi/agent  2g"
+    fi
     ;;
   rm)
     echo "removed"
     ;;
   setup)
-    echo "ssh configured"
+    if [ "${2:-}" = "ssh" ] && [ "${3:-}" = "remove" ]; then
+      echo "ssh config removed"
+    else
+      echo "ssh configured"
+    fi
     ;;
   skills)
     echo "skills added"
@@ -124,6 +140,37 @@ JSON
 esac
 STUB
 chmod +x "$STUB"
+
+cat > "$HC_STUB" <<'HCSTUB'
+#!/usr/bin/env bash
+log="${HC_STUB_LOG:-/dev/null}"
+{
+  printf 'HC:'
+  for a in "$@"; do printf ' [%s]' "$a"; done
+  printf '\n'
+} >> "$log"
+
+case "${1:-}" in
+  machine)
+    case "${2:-}" in
+      ls)
+        if [ "${HC_STUB_LS_FAIL:-0}" = "1" ]; then
+          echo "error: machine list failed" >&2
+          exit 2
+        elif [ "${HC_STUB_MACHINE:-}" = "" ]; then
+          echo '{"machines":[]}'
+        else
+          echo "{\"machines\":[{\"name\":\"${HC_STUB_MACHINE}\"}]}"
+        fi
+        ;;
+      rm)
+        echo "removed machine"
+        ;;
+    esac
+    ;;
+esac
+HCSTUB
+chmod +x "$HC_STUB"
 
 failures=0
 fail() {
@@ -291,6 +338,34 @@ remote=$(PI_SBX_LIB_ONLY=1 bash -c 'source "$1"; doctor_remote_script gateway ex
 out=$(PATH=/nonexistent /bin/sh -c "$remote" 2>&1 || true)
 assert_contains "$out" "CHECK|pi|FAIL|" "doctor missing command should fail"
 
+# 11b. doctor remote script checks uv/herdr/persistent env and no longer requires Poetry.
+remote=$(PI_SBX_LIB_ONLY=1 bash -c 'source "$1"; doctor_remote_script gateway example/model-a PI_GATEWAY_API_KEY "example/model-a"' _ "$SCRIPT")
+assert_contains "$remote" "check_contains uv 0.14.0 uv --version" "doctor uv version check"
+assert_contains "$remote" "check_contains \"uv python\" 3.15.3 uv python find 3.15.3" "doctor uv python check"
+assert_contains "$remote" "check_contains herdr-core 0.1.23 herdr-core --version" "doctor herdr-core check"
+assert_contains "$remote" "check_contains hc 0.1.23 hc --version" "doctor hc check"
+assert_contains "$remote" "check_file_contains AGENTS.md-uv /home/agent/.pi/agent/AGENTS.md 'uv sync'" "doctor AGENTS uv rule check"
+assert_contains "$remote" "check_file_contains AGENTS.md /home/agent/.pi/agent/AGENTS.md 'Python 依赖与虚拟环境管理'" "doctor AGENTS heading check"
+assert_contains "$remote" "check_nonempty python3-config python3-config --prefix" "doctor python3-config check"
+assert_contains "$remote" 'UV_PYTHON' "doctor persistent UV_PYTHON check"
+assert_contains "$remote" 'expected '\''true 3.15.3'\''' "doctor persistent-env expected value"
+assert_not_contains "$remote" "poetry" "doctor remote script must not reference poetry"
+assert_contains "$remote" "check_nonempty git git --version" "doctor git check"
+assert_contains "$remote" "check_nonempty gh gh --version" "doctor gh check"
+assert_contains "$remote" "check_nonempty jq jq --version" "doctor jq check"
+assert_contains "$remote" "check_nonempty rg rg --version" "doctor rg check"
+assert_contains "$remote" "check_contains bun 1.5.0 bun --version" "doctor bun check"
+assert_contains "$remote" "for token in pi-subagents superpowers pstack-claude pi-plan-mode" "doctor pstack package check"
+assert_contains "$remote" "check_file_contains pstack-settings /home/agent/.pi/agent/settings.json 'git:github.com/michael-denyer/pstack-claude@v1.0.4'" "doctor pstack settings check"
+assert_contains "$remote" "check_file_contains pstack-skill /home/agent/.pi/agent/git/github.com/michael-denyer/pstack-claude/plugins/pstack/skills/poteto-mode/SKILL.md 'name: poteto-mode'" "doctor pstack skill file check"
+assert_contains "$remote" "matt-code-review" "doctor mattpocock renamed skill check"
+assert_contains "$remote" "matt-tdd" "doctor mattpocock tdd rename check"
+assert_contains "$remote" "matt-teach" "doctor mattpocock teach rename check"
+assert_contains "$remote" "mattpocock-skills" "doctor mattpocock skill set check"
+assert_contains "$remote" "commander_cache" "doctor commander cache check"
+assert_contains "$remote" "check_file_contains pstack-models /home/agent/.pi/agent/pstack-models.md" "doctor pstack models check"
+assert_contains "$remote" "DEFAULT_MODEL='example/model-a'" "doctor default model variable"
+
 # 12. doctor keeps models with bracket/glob characters intact in the remote script.
 env_json="$TMP/env-12.json"
 cat > "$env_json" <<'JSON'
@@ -313,6 +388,28 @@ assert_rc "$rc" 0 "doctor bracket model run"
 assert_contains "$(cat "$remote_file")" "example/model-a[1m]" "remote script contains bracket model"
 assert_contains "$(cat "$remote_file")" "example/model-b" "remote script contains second model"
 assert_contains "$(cat "$remote_file")" "set -f" "remote script disables globbing"
+
+# 12b. doctor passes a distinct defaultModelId into the pstack-models check.
+env_json="$TMP/env-12b.json"
+cat > "$env_json" <<'JSON'
+{
+  "providerId": "gateway",
+  "modelId": "example/model-a",
+  "defaultModelId": "example/default-b",
+  "apiKeyEnv": "PI_GATEWAY_API_KEY",
+  "gatewayHost": "gateway.example.com",
+  "gatewayPort": 443,
+  "packageProfile": "baseline",
+  "models": ["example/model-a", "example/default-b"]
+}
+JSON
+remote_file="$TMP/remote-12b.sh"
+log=$(new_log 12b)
+out=$(SBX_BIN="$STUB" SBX_STUB_LOG="$log" SBX_STUB_ENV_JSON="$env_json" SBX_STUB_REMOTE_FILE="$remote_file" bash "$SCRIPT" doctor --name pi-env-test 2>&1)
+rc=$?
+assert_rc "$rc" 0 "doctor distinct default model run"
+assert_contains "$(cat "$remote_file")" "DEFAULT_MODEL='example/default-b'" "remote script uses defaultModelId for pstack models"
+assert_contains "$(cat "$remote_file")" 'pi models: opus=$PROVIDER/$DEFAULT_MODEL' "remote script checks pstack models mapping"
 
 # 13. prepare refuses non-TTY host writes without --yes; --yes proceeds.
 log=$(new_log 13)
@@ -344,6 +441,100 @@ out=$(SBX_BIN="$STUB" SBX_STUB_LOG="$log" SBX_STUB_SECRET_ERROR=1 bash "$SCRIPT"
 rc=$?
 if [ "$rc" -eq 0 ]; then fail "create should fail when secret ls errors"; fi
 if grep -q '\[run\]' "$log"; then fail "create with secret ls error still invoked sbx run"; fi
+
+# 16. cleanup --dry-run previews sandbox and Herdr machine removal without calling sbx/hc.
+log=$(new_log 16)
+hclog="$TMP/hclog-16"; : > "$hclog"
+out=$(SBX_BIN="$STUB" SBX_STUB_LOG="$log" HC_BIN="$HC_STUB" HC_STUB_LOG="$hclog" bash "$SCRIPT" cleanup --name pi-env-test --dry-run 2>&1)
+rc=$?
+assert_rc "$rc" 0 "cleanup --dry-run"
+assert_contains "$out" "+ $STUB rm --force pi-env-test" "cleanup dry-run sbx rm"
+assert_contains "$out" "+ $HC_STUB machine rm pi-env-test" "cleanup dry-run hc machine rm"
+assert_contains "$out" "Herdr App" "cleanup dry-run manual Herdr item"
+assert_contains "$out" "Orca" "cleanup dry-run manual Orca item"
+assert_not_contains "$out" "PERMANENTLY" "cleanup dry-run without --volume has no volume warning"
+if [ -s "$log" ] || [ -s "$hclog" ]; then fail "cleanup --dry-run invoked sbx/hc"; fi
+
+# 17. cleanup --dry-run with --volume --ssh-config previews optional destructive steps.
+log=$(new_log 17)
+hclog="$TMP/hclog-17"; : > "$hclog"
+out=$(SBX_BIN="$STUB" SBX_STUB_LOG="$log" HC_BIN="$HC_STUB" HC_STUB_LOG="$hclog" bash "$SCRIPT" cleanup --name pi-env-test --machine custom.sbx --volume --ssh-config --dry-run 2>&1)
+rc=$?
+assert_rc "$rc" 0 "cleanup --dry-run optional flags"
+assert_contains "$out" "+ $HC_STUB machine rm custom.sbx" "cleanup --machine override"
+assert_contains "$out" "volume rm --force" "cleanup dry-run volume rm"
+assert_contains "$out" "+ $STUB setup ssh remove" "cleanup dry-run setup ssh remove"
+assert_contains "$out" "PERMANENTLY deletes" "cleanup dry-run volume warning"
+if [ -s "$log" ] || [ -s "$hclog" ]; then fail "cleanup --dry-run optional flags invoked sbx/hc"; fi
+
+# 18. cleanup refuses non-TTY writes without --yes.
+log=$(new_log 18)
+hclog="$TMP/hclog-18"; : > "$hclog"
+out=$(SBX_BIN="$STUB" SBX_STUB_LOG="$log" HC_BIN="$HC_STUB" HC_STUB_LOG="$hclog" bash "$SCRIPT" cleanup --name pi-env-test < /dev/null 2>&1)
+rc=$?
+if [ "$rc" -eq 0 ]; then fail "cleanup without --yes on non-TTY should fail"; fi
+if [ -s "$log" ] || [ -s "$hclog" ]; then fail "cleanup without --yes still invoked sbx/hc"; fi
+
+# 19. cleanup --yes removes sandbox and a registered Herdr machine, keeping the volume by default.
+log=$(new_log 19)
+hclog="$TMP/hclog-19"; : > "$hclog"
+out=$(SBX_BIN="$STUB" SBX_STUB_LOG="$log" HC_BIN="$HC_STUB" HC_STUB_LOG="$hclog" HC_STUB_MACHINE="pi-env-test" bash "$SCRIPT" cleanup --name pi-env-test --yes 2>&1)
+rc=$?
+assert_rc "$rc" 0 "cleanup --yes with machine"
+assert_contains "$(cat "$log")" "[rm] [--force] [pi-env-test]" "cleanup sbx rm args"
+assert_contains "$(cat "$hclog")" "[machine] [ls] [--json]" "cleanup hc machine ls"
+assert_contains "$(cat "$hclog")" "[machine] [rm] [pi-env-test]" "cleanup hc machine rm"
+assert_not_contains "$(cat "$log")" "[volume] [rm]" "cleanup keeps volume by default"
+assert_contains "$out" "retained volume /home/agent/.pi/agent was kept" "cleanup prints retained volume hint"
+
+# 20. cleanup skips hc machine rm when the machine is not registered.
+log=$(new_log 20)
+hclog="$TMP/hclog-20"; : > "$hclog"
+out=$(SBX_BIN="$STUB" SBX_STUB_LOG="$log" HC_BIN="$HC_STUB" HC_STUB_LOG="$hclog" bash "$SCRIPT" cleanup --name pi-env-test --machine custom.sbx --yes 2>&1)
+rc=$?
+assert_rc "$rc" 0 "cleanup missing machine"
+assert_contains "$out" "Herdr machine 'custom.sbx' is not registered; skipping hc machine rm" "cleanup skip message"
+assert_not_contains "$(cat "$hclog")" "[machine] [rm]" "cleanup must not call hc machine rm when absent"
+
+# 21. cleanup --volume --ssh-config deletes retained volume and removes SSH config.
+log=$(new_log 21)
+hclog="$TMP/hclog-21"; : > "$hclog"
+out=$(SBX_BIN="$STUB" SBX_STUB_LOG="$log" HC_BIN="$HC_STUB" HC_STUB_LOG="$hclog" HC_STUB_MACHINE="pi-env-test" bash "$SCRIPT" cleanup --name pi-env-test --volume --ssh-config --yes 2>&1)
+rc=$?
+assert_rc "$rc" 0 "cleanup --volume --ssh-config"
+assert_contains "$(cat "$log")" "[volume] [ls] [-q] [--sandbox] [pi-env-test]" "cleanup volume ls"
+assert_contains "$(cat "$log")" "[volume] [rm] [--force] [sandbox-volume-test]" "cleanup volume rm"
+assert_contains "$(cat "$log")" "[setup] [ssh] [remove]" "cleanup ssh config remove"
+assert_contains "$out" "cleanup finished for pi-env-test" "cleanup summary"
+
+# 22. cleanup still removes the sandbox when hc is not installed.
+log=$(new_log 22)
+out=$(SBX_BIN="$STUB" SBX_STUB_LOG="$log" HC_BIN="$TMP/no-such-hc" bash "$SCRIPT" cleanup --name pi-env-test --yes 2>&1)
+rc=$?
+assert_rc "$rc" 0 "cleanup without hc"
+assert_contains "$out" "hc not found; skipping Herdr machine removal" "cleanup hc missing hint"
+assert_contains "$(cat "$log")" "[rm] [--force] [pi-env-test]" "cleanup without hc still removes sandbox"
+
+# 23. cleanup warns and fails when hc machine ls fails instead of claiming the machine is absent.
+log=$(new_log 23)
+hclog="$TMP/hclog-23"; : > "$hclog"
+out=$(SBX_BIN="$STUB" SBX_STUB_LOG="$log" HC_BIN="$HC_STUB" HC_STUB_LOG="$hclog" HC_STUB_LS_FAIL=1 bash "$SCRIPT" cleanup --name pi-env-test --yes 2>&1)
+rc=$?
+assert_rc "$rc" 1 "cleanup hc machine ls failure"
+assert_contains "$out" "hc machine ls failed" "cleanup hc machine ls failure warning"
+assert_not_contains "$out" "is not registered" "cleanup must not claim unregistered when hc ls fails"
+assert_not_contains "$(cat "$hclog")" "[machine] [rm]" "cleanup must not call hc rm after ls failure"
+
+# 24. cleanup warns and fails when sbx volume ls fails instead of claiming no volumes exist.
+log=$(new_log 24)
+hclog="$TMP/hclog-24"; : > "$hclog"
+out=$(SBX_BIN="$STUB" SBX_STUB_LOG="$log" HC_BIN="$HC_STUB" HC_STUB_LOG="$hclog" SBX_STUB_VOLUME_LS_FAIL=1 bash "$SCRIPT" cleanup --name pi-env-test --volume --ssh-config --yes 2>&1)
+rc=$?
+assert_rc "$rc" 1 "cleanup volume ls failure"
+assert_contains "$out" "sbx volume ls failed; volume removal skipped" "cleanup volume ls failure warning"
+assert_not_contains "$out" "no retained volumes found" "cleanup must not claim no volumes when ls fails"
+assert_not_contains "$(cat "$log")" "[volume] [rm]" "cleanup must not call volume rm after ls failure"
+assert_contains "$(cat "$log")" "[setup] [ssh] [remove]" "cleanup continues ssh removal after volume ls failure"
 
 if [ "$failures" -ne 0 ]; then
   printf '%d test(s) failed\n' "$failures" >&2

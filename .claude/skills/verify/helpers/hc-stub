@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+# Fake `hc` CLI for host-side verification of scripts/sbx/pi-sbx.sh cleanup.
+# Point HC_BIN at this file. Never use it as proof of a real Herdr machine.
+#
+# Knobs:
+#   HC_STUB_LOG      append one "ARGS: [a] [b] ..." line per invocation
+#   HC_STUB_MACHINE  registered machine name reported by `hc machine ls --json` (default: none)
+#   HC_STUB_LS_FAIL  1 = `hc machine ls --json` exits 2
+set -uo pipefail
+
+log="${HC_STUB_LOG:-/dev/null}"
+{
+  printf 'ARGS:'
+  for a in "$@"; do printf ' [%s]' "$a"; done
+  printf '\n'
+} >> "$log"
+
+case "${1:-}" in
+  machine)
+    case "${2:-}" in
+      ls)
+        if [ "${HC_STUB_LS_FAIL:-0}" = "1" ]; then
+          echo "error: machine list failed" >&2
+          exit 2
+        fi
+        if [ -n "${HC_STUB_MACHINE:-}" ]; then
+          printf '{"machines":[{"name":"%s"}]}\n' "$HC_STUB_MACHINE"
+        else
+          printf '{"machines":[]}\n'
+        fi
+        ;;
+      rm)
+        echo "removed machine"
+        ;;
+      *)
+        echo "error: unsupported machine subcommand" >&2
+        exit 2
+        ;;
+    esac
+    ;;
+  *)
+    echo "error: unsupported hc command" >&2
+    exit 2
+    ;;
+esac

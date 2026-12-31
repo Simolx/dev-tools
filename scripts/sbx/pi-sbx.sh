@@ -7,6 +7,7 @@ SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 REPO_ROOT=$(cd "$SCRIPT_DIR/../.." && pwd)
 KIT_DIR="$REPO_ROOT/sbx/pi-env"
 SBX_BIN=${SBX_BIN:-sbx}
+HC_BIN=${HC_BIN:-hc}
 DRY_RUN=0
 YES=0
 
@@ -77,9 +78,11 @@ Commands:
   doctor --name NAME [--dry-run]
   allow-host --name NAME HOST [--dry-run] [--yes]
   rm --name NAME [--dry-run] [--yes]
+  cleanup --name NAME [--machine MACHINE] [--volume] [--ssh-config] [--dry-run] [--yes]  (default machine: NAME)
 
 Environment:
   SBX_BIN   path to the sbx executable (default: sbx)
+  HC_BIN    path to the hc (herdr-core) executable (default: hc)
 EOF
 }
 
@@ -430,13 +433,14 @@ cmd_create() {
 }
 
 doctor_remote_script() {
-  local provider=$1 model=$2 api_key_env=$3 models=$4 package_profile=${5:-baseline}
-  local sq_provider sq_model sq_env sq_models sq_profile
+  local provider=$1 model=$2 api_key_env=$3 models=$4 package_profile=${5:-baseline} default_model=${6:-$2}
+  local sq_provider sq_model sq_env sq_models sq_profile sq_default
   sq_provider=$(printf '%s' "$provider" | sed "s/'/'\\\\''/g")
   sq_model=$(printf '%s' "$model" | sed "s/'/'\\\\''/g")
   sq_env=$(printf '%s' "$api_key_env" | sed "s/'/'\\\\''/g")
   sq_models=$(printf '%s' "$models" | sed "s/'/'\\\\''/g")
   sq_profile=$(printf '%s' "$package_profile" | sed "s/'/'\\\\''/g")
+  sq_default=$(printf '%s' "$default_model" | sed "s/'/'\\\\''/g")
   cat <<EOF
 set -f
 PROVIDER='$sq_provider'
@@ -444,6 +448,7 @@ MODEL='$sq_model'
 API_KEY_ENV='$sq_env'
 MODELS='$sq_models'
 PACKAGE_PROFILE='$sq_profile'
+DEFAULT_MODEL='$sq_default'
 pass() { printf 'CHECK|%s|PASS|%s\n' "\$1" "\$2"; }
 fail() { printf 'CHECK|%s|FAIL|%s\n' "\$1" "\$2"; }
 warn() { printf 'CHECK|%s|WARN|%s\n' "\$1" "\$2"; }
@@ -478,11 +483,12 @@ case "\$pyv" in
   *3.13*) pass python3 "\$pyv" ;;
   *) warn python3 "expected system 3.13, got \$pyv" ;;
 esac
-check_nonempty python3-config python3-config --version
-check_contains poetry 2.5.3 poetry --version
-check_nonempty uv uv --version
+check_nonempty python3-config python3-config --prefix
+check_contains uv 0.14.0 uv --version
 check_contains ruff 0.17.8 ruff --version
-check_contains "poetry python" 3.15.3 poetry python list
+check_contains "uv python" 3.15.3 uv python find 3.15.3
+check_contains herdr-core 0.1.23 herdr-core --version
+check_contains hc 0.1.23 hc --version
 check_contains rustc 1.100.1 rustc --version
 check_nonempty cargo cargo --version
 check_nonempty rust-analyzer rust-analyzer --version
@@ -492,10 +498,25 @@ check_nonempty ocr ocr --version
 check_nonempty typescript-language-server typescript-language-server --version
 check_nonempty pyright pyright --version
 if [ "\$PACKAGE_PROFILE" != "minimal" ]; then
+  check_nonempty git git --version
+  check_nonempty gh gh --version
+  check_nonempty jq jq --version
+  check_nonempty rg rg --version
+  check_contains bun 1.5.0 bun --version
   pilist=\$(run_out pi list)
-  for token in pi-subagents superpowers pi-plan-mode rpiv-todo pi-web-access pi-lens pi-memory pi-statusline; do
+  for token in pi-subagents superpowers pstack-claude pi-plan-mode rpiv-todo pi-web-access pi-lens pi-memory pi-statusline; do
     if printf '%s' "\$pilist" | grep -qF -- "\$token"; then pass "package:\$token" present; else fail "package:\$token" missing; fi
   done
+  check_file_contains pstack-settings /home/agent/.pi/agent/settings.json 'git:github.com/michael-denyer/pstack-claude@v1.0.4'
+  check_file_contains pstack-skill /home/agent/.pi/agent/git/github.com/michael-denyer/pstack-claude/plugins/pstack/skills/poteto-mode/SKILL.md 'name: poteto-mode'
+  matt_missing=""
+  for skill in ask-matt matt-code-review codebase-design diagnosing-bugs domain-modeling grill-with-docs implement implement-spec improve-codebase-architecture pr prototype research retro setup-matt-pocock-skills matt-tdd to-spec to-tickets triage wayfinder wizard grill-me grilling handoff matt-teach to-questionnaire wait-what writing-for-agents; do
+    if [ ! -f "/home/agent/.pi/agent/skills/\$skill/SKILL.md" ]; then matt_missing="\$matt_missing \$skill"; fi
+  done
+  if [ -z "\$matt_missing" ]; then pass mattpocock-skills "27 present"; else fail mattpocock-skills "missing:\$matt_missing"; fi
+  commander_cache=\$(run_out sh -lc 'ls "\$HOME"/.cache/pstack/poteto-mode-tools/*/ready-*/node_modules/commander/package.json 2>/dev/null | head -n 1')
+  if [ -n "\$commander_cache" ]; then pass commander-cache "\$commander_cache"; else fail commander-cache "missing commander cache"; fi
+  check_file_contains pstack-models /home/agent/.pi/agent/pstack-models.md "pi models: opus=\$PROVIDER/\$DEFAULT_MODEL"
 fi
 check_contains "mcp-gateway" mcp-gateway pi mcp list
 modellist=\$(run_out pi --list-models)
@@ -508,7 +529,8 @@ check_file_contains defaultProvider "\$SETTINGS" "\"defaultProvider\": \"\$PROVI
 check_file_contains defaultModel "\$SETTINGS" "\"defaultModel\": \"\$MODEL\""
 check_file_contains modelOverrides "\$SETTINGS" '"modelOverrides"'
 check_file_contains reserveTokens "\$SETTINGS" '"reserveTokens"'
-check_file_contains AGENTS.md /home/agent/.pi/agent/AGENTS.md 'Python 依赖管理'
+check_file_contains AGENTS.md /home/agent/.pi/agent/AGENTS.md 'Python 依赖与虚拟环境管理'
+check_file_contains AGENTS.md-uv /home/agent/.pi/agent/AGENTS.md 'uv sync'
 if [ "\$PACKAGE_PROFILE" != "minimal" ]; then
   if [ -f /home/agent/.pi/agent/extensions/pi-statusline/config.json ]; then
     pass statusline-config present
@@ -516,8 +538,8 @@ if [ "\$PACKAGE_PROFILE" != "minimal" ]; then
     fail statusline-config missing
   fi
 fi
-envout=\$(run_out bash -lc 'printf "%s %s" "\$PIP_REQUIRE_VIRTUALENV" "\$POETRY_VIRTUALENVS_IN_PROJECT"')
-if [ "\$envout" = "true true" ]; then pass persistent-env "\$envout"; else fail persistent-env "expected 'true true', got '\$envout'"; fi
+envout=\$(run_out bash -lc 'printf "%s %s" "\$PIP_REQUIRE_VIRTUALENV" "\$UV_PYTHON"')
+if [ "\$envout" = "true 3.15.3" ]; then pass persistent-env "\$envout"; else fail persistent-env "expected 'true 3.15.3', got '\$envout'"; fi
 check_file_contains models.json /home/agent/.pi/agent/models.json "\"\$PROVIDER\""
 check_file_contains apiKey /home/agent/.pi/agent/models.json "\\\$\$API_KEY_ENV"
 EOF
@@ -555,15 +577,17 @@ cmd_doctor() {
     exit 1
   fi
 
-  local provider model gateway_host gateway_port api_key_env package_profile
+  local provider model default_model gateway_host gateway_port api_key_env package_profile
   provider=$(printf '%s\n' "$env_json" | sed -n 's/^[[:space:]]*"providerId":[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1)
   model=$(printf '%s\n' "$env_json" | sed -n 's/^[[:space:]]*"modelId":[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1)
+  default_model=$(printf '%s\n' "$env_json" | sed -n 's/^[[:space:]]*"defaultModelId":[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1)
   gateway_host=$(printf '%s\n' "$env_json" | sed -n 's/^[[:space:]]*"gatewayHost":[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1)
   gateway_port=$(printf '%s\n' "$env_json" | sed -n 's/^[[:space:]]*"gatewayPort":[[:space:]]*\([0-9][0-9]*\).*/\1/p' | head -n 1)
   api_key_env=$(printf '%s\n' "$env_json" | sed -n 's/^[[:space:]]*"apiKeyEnv":[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1)
   package_profile=$(printf '%s\n' "$env_json" | sed -n 's/^[[:space:]]*"packageProfile":[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1)
   [ -n "$gateway_port" ] || gateway_port=443
   [ -n "$package_profile" ] || package_profile=baseline
+  [ -n "$default_model" ] || default_model=$model
 
   local models
   models=$(printf '%s\n' "$env_json" | awk '
@@ -613,7 +637,7 @@ cmd_doctor() {
   fi
 
   local remote tmp checks rc
-  remote=$(doctor_remote_script "$provider" "$model" "$api_key_env" "$models" "$package_profile")
+  remote=$(doctor_remote_script "$provider" "$model" "$api_key_env" "$models" "$package_profile" "$default_model")
   tmp=$(mktemp)
   rc=0
   "$SBX_BIN" exec "$name" -- sh -lc "$remote" > "$tmp" 2>&1 || rc=$?
@@ -737,6 +761,122 @@ cmd_rm() {
   printf 'pi-sbx: list it with: sbx volume ls --sandbox %s\n' "$name"
 }
 
+cmd_cleanup() {
+  local name="" machine="" remove_volume=0 remove_ssh=0
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --name) need_value "$1" "$#"; name=$2; shift 2 ;;
+      --name=*) name=${1#*=}; shift ;;
+      --machine) need_value "$1" "$#"; machine=$2; shift 2 ;;
+      --machine=*) machine=${1#*=}; shift ;;
+      --volume) remove_volume=1; shift ;;
+      --ssh-config) remove_ssh=1; shift ;;
+      --dry-run) DRY_RUN=1; shift ;;
+      --yes) YES=1; shift ;;
+      -h|--help) usage; exit 0 ;;
+      *) die "cleanup: unknown argument: $1" ;;
+    esac
+  done
+  [ -n "$name" ] || die "cleanup: --name is required"
+  validate_no_newline "--name" "$name"
+  if [ -z "$machine" ]; then
+    machine="$name"
+  fi
+  validate_no_newline "--machine" "$machine"
+
+  if [ "$DRY_RUN" = "1" ]; then
+    print_cmd "$SBX_BIN" rm --force "$name"
+    print_cmd "$HC_BIN" machine rm "$machine"
+    note "removes sandbox '$name' (non-volume files, including sandbox herdr-core) and the Herdr machine registration '$machine'"
+    note "the /home/agent/.pi/agent volume is retained unless --volume is given; a missing Herdr machine is skipped with a hint"
+    if [ "$remove_volume" = "1" ]; then
+      print_cmd "$SBX_BIN" volume ls -q --sandbox "$name"
+      print_cmd "$SBX_BIN" volume rm --force '<volume>'
+      note "PERMANENTLY deletes the retained /home/agent/.pi/agent volume (sessions, configuration, Pi packages); cannot be undone"
+    fi
+    if [ "$remove_ssh" = "1" ]; then
+      print_cmd "$SBX_BIN" setup ssh remove
+      note "removes the ~/.ssh/config managed *.sbx block (undo: sbx setup ssh)"
+    fi
+    note "still manual (GUI): close the Herdr App validation space(s); remove the Orca SSH target and worktree"
+    exit 0
+  fi
+
+  local prompt="Remove sandbox '$name' and Herdr machine '$machine'?"
+  if [ "$remove_volume" = "1" ]; then
+    prompt="Remove sandbox '$name', Herdr machine '$machine', and PERMANENTLY DELETE the /home/agent/.pi/agent volume?"
+  fi
+  if [ "$remove_ssh" = "1" ]; then
+    prompt="$prompt Also remove the sbx SSH config block?"
+  fi
+  confirm_or_die "$prompt"
+
+  local failures=0
+  if ! run_cmd "$SBX_BIN" rm --force "$name"; then
+    die "sbx rm failed"
+  fi
+
+  if ! command -v "$HC_BIN" >/dev/null 2>&1; then
+    note "hc not found; skipping Herdr machine removal (run manually: hc machine rm $machine)"
+  else
+    local machines ls_rc=0
+    machines=$("$HC_BIN" machine ls --json 2>/dev/null) || ls_rc=$?
+    if [ "$ls_rc" -ne 0 ]; then
+      printf 'pi-sbx: warning: hc machine ls failed; skipping Herdr machine removal (run manually: hc machine rm %s)\n' "$machine" >&2
+      failures=$((failures + 1))
+    else
+      machines=$(printf '%s' "$machines" | tr -d '[:space:]')
+      if printf '%s' "$machines" | grep -qF -- "\"name\":\"$machine\""; then
+        if ! run_cmd "$HC_BIN" machine rm "$machine"; then
+          printf 'pi-sbx: warning: hc machine rm %s failed; remove it manually\n' "$machine" >&2
+          failures=$((failures + 1))
+        fi
+      else
+        note "Herdr machine '$machine' is not registered; skipping hc machine rm"
+      fi
+    fi
+  fi
+
+  if [ "$remove_volume" = "1" ]; then
+    print_cmd "$SBX_BIN" volume ls -q --sandbox "$name"
+    local vols v vol_rc=0
+    vols=$("$SBX_BIN" volume ls -q --sandbox "$name" 2>/dev/null) || vol_rc=$?
+    if [ "$vol_rc" -ne 0 ]; then
+      printf 'pi-sbx: warning: sbx volume ls failed; volume removal skipped\n' >&2
+      failures=$((failures + 1))
+    elif [ -z "$vols" ]; then
+      note "no retained volumes found for sandbox '$name'; skipping volume removal"
+    else
+      while IFS= read -r v; do
+        [ -n "$v" ] || continue
+        if ! run_cmd "$SBX_BIN" volume rm --force "$v"; then
+          printf 'pi-sbx: warning: sbx volume rm %s failed\n' "$v" >&2
+          failures=$((failures + 1))
+        fi
+      done <<EOF
+$vols
+EOF
+    fi
+  fi
+
+  if [ "$remove_ssh" = "1" ]; then
+    if ! run_cmd "$SBX_BIN" setup ssh remove; then
+      printf 'pi-sbx: warning: sbx setup ssh remove failed\n' >&2
+      failures=$((failures + 1))
+    fi
+  fi
+
+  printf 'pi-sbx: cleanup finished for %s.\n' "$name"
+  if [ "$remove_volume" != "1" ]; then
+    printf 'pi-sbx: retained volume /home/agent/.pi/agent was kept; remove with: pi-sbx.sh cleanup --name %s --volume --yes\n' "$name"
+  fi
+  printf 'pi-sbx: still manual (GUI): close the Herdr App validation space(s); remove the Orca SSH target and worktree.\n'
+  if [ "$failures" -ne 0 ]; then
+    printf 'pi-sbx: cleanup finished with %d warning(s)\n' "$failures" >&2
+    exit 1
+  fi
+}
+
 if [ "${PI_SBX_LIB_ONLY:-0}" = "1" ]; then
   return 0 2>/dev/null || exit 0
 fi
@@ -753,6 +893,7 @@ case "$subcommand" in
   doctor) cmd_doctor "$@" ;;
   allow-host) cmd_allow_host "$@" ;;
   rm) cmd_rm "$@" ;;
+  cleanup) cmd_cleanup "$@" ;;
   -h|--help|help) usage ;;
   *) die "unknown command: $subcommand" ;;
 esac

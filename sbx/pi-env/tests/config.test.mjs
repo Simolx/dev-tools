@@ -12,6 +12,7 @@ import {
   buildSettingsPatch,
   mergeSettings,
   buildEnvRecord,
+  buildPstackModelsSheet,
 } from '../hooks/config-lib.mjs';
 
 function baseArgs(overrides = {}) {
@@ -209,7 +210,7 @@ test('mergeSettings preserves unknown keys and deep merges; packages follow pack
   assert.equal(merged.compaction.modelOverrides['other/model'].reserveTokens, 1000);
   assert.equal(merged.compaction.modelOverrides['gateway/example/model-a'].reserveTokens, 262144);
   assert.deepEqual(merged.packages, BASELINE_PACKAGES);
-  assert.equal(merged.packages.length, 8);
+  assert.equal(merged.packages.length, 9);
 
   const minimalArgs = argsWith({ packageProfile: 'minimal' });
   const minimalPatch = buildSettingsPatch({ args: minimalArgs, metadata: resolveMetadata({ args: minimalArgs, probe }) });
@@ -293,6 +294,7 @@ test('buildEnvRecord contains expected fields and no key values', () => {
     models: cfg.providers.gateway.models.map((m) => m.id),
   });
   assert.equal(record.gatewayHost, 'gateway.example.com');
+  assert.equal(record.version, '0.3.0');
   assert.equal(record.gatewayPort, 8443);
   assert.equal(record.providerId, 'gateway');
   assert.equal(record.modelId, 'example/model-a');
@@ -342,4 +344,40 @@ test('validateArgs rejects credentials embedded in gatewayBaseUrl', () => {
     modelId: 'model-x',
   };
   assert.throws(() => validateArgs(base), /must not contain credentials/);
+});
+
+test('parseProbeResponse handles __proto__ model ids as own properties', () => {
+  const parsed = parseProbeResponse({ data: [{ id: '__proto__', context_length: 1234 }] }, ['__proto__']);
+  assert.equal(Object.getPrototypeOf(parsed), Object.prototype);
+  const descriptor = Object.getOwnPropertyDescriptor(parsed, '__proto__');
+  assert.ok(descriptor);
+  assert.deepEqual(descriptor.value, { contextWindow: 1234 });
+  assert.deepEqual(resolveMetadata({ args: argsWith({ modelId: '__proto__' }), probe: parsed }).contextWindow, 1234);
+});
+
+test('mergeSettings preserves own __proto__ keys without prototype pollution', () => {
+  const existing = JSON.parse('{"__proto__":{"a":1},"keep":true}');
+  const patch = JSON.parse('{"__proto__":{"b":2}}');
+  const merged = mergeSettings(existing, patch);
+  assert.equal(Object.getPrototypeOf(merged), Object.prototype);
+  const descriptor = Object.getOwnPropertyDescriptor(merged, '__proto__');
+  assert.ok(descriptor);
+  assert.deepEqual(descriptor.value, { a: 1, b: 2 });
+  assert.equal(merged.keep, true);
+  assert.equal(({}).a, undefined);
+  assert.equal(({}).b, undefined);
+});
+
+test('buildPstackModelsSheet maps model aliases to the configured gateway model', () => {
+  const args = argsWith({ providerId: 'gateway', modelId: 'example/model-a', defaultModelId: '' });
+  const sheet = buildPstackModelsSheet(args);
+  assert.match(sheet, /^# pstack model configuration/m);
+  assert.match(sheet, /^feature, refactoring: sonnet$/m);
+  assert.match(sheet, /^pi models: opus=gateway\/example\/model-a, fable=gateway\/example\/model-a, sonnet=gateway\/example\/model-a, haiku=gateway\/example\/model-a$/m);
+  assert.match(sheet, /^default effort: session$/m);
+  assert.match(sheet, /^session hook: on$/m);
+
+  const withDefault = argsWith({ providerId: 'gw', modelId: 'example/model-a', defaultModelId: 'example/model-b' });
+  const sheet2 = buildPstackModelsSheet(withDefault);
+  assert.match(sheet2, /^pi models: opus=gw\/example\/model-b, fable=gw\/example\/model-b, sonnet=gw\/example\/model-b, haiku=gw\/example\/model-b$/m);
 });

@@ -1,9 +1,10 @@
 # Orca 对接、会话与状态栏
 
-本页说明如何用 Orca 管理运行在 Docker Sandboxes 中的 Pi 会话，包括 SSH 目标（GUI 人工步骤）、worktree、模型/effort、启动与验证、状态栏、已知限制与排错。
+本页说明如何用 Orca 管理运行在 Docker Sandboxes 中的 Pi 会话，包括 SSH 目标（GUI 人工步骤）、worktree、模型/effort、启动与验证、状态栏、已知限制与排错。步骤模板与审批门标记见 `README.md`。
 
-- 已验证：macOS 上的 Orca GUI + CLI；`sbx setup ssh`；`orca host list`、`orca worktree list`、`orca agent installed/models/launch/list`、`orca terminal list/read --screen`。
-- 未验证：Windows 上的 Orca；`orca agent read/send` 对 Pi 的可用性（实测不可用，见第 6 节）。
+- 已验证（2026-12-28，kit 0.1.0）：macOS 上的 Orca 1.4.x GUI + CLI；`sbx setup ssh`；`orca host list`、`orca worktree list`、`orca agent installed/models/launch/list`、`orca terminal list/read --screen`。
+- 验证状态（2026-12-31，kit 0.2.0）：macOS 回归本轮**未执行**（操作者选择跳过 Orca GUI Add Target）；保留 2026-12-28 历史已验证记录。Orca GUI Add Target 为 `需人工 GUI`；SSH 连通性已实测（`sbx setup ssh` 启用 `feature.ssh` 后 `ssh pi-verify-20261231.sbx -- 'echo ok; whoami'` 返回 `ok`/`agent`）。
+- 未验证：Linux 上的 Orca（Orca 官方支持 Linux，但本仓库未实机验证）；Windows 上的 Orca；`orca agent read/send` 对 Pi 的可用性（2026-12-28 实测不可用，见第 6 节）。
 
 ## 1. 前置条件
 
@@ -17,7 +18,9 @@
 ssh -o BatchMode=yes -o ConnectTimeout=15 <name>.sbx -- 'echo ok; whoami'
 ```
 
-期望输出 `ok` 和 `agent`。
+- 预期输出：`ok` 和 `agent`。
+- 作用/影响/撤销：只读连接测试。
+- 审批门：`Agent 可直接执行`。
 
 ## 2. 人工检查点：Orca Settings → SSH 添加目标（GUI-only）
 
@@ -31,13 +34,18 @@ Orca 1.4.x CLI 没有添加 SSH 目标的命令（`orca host` 只有 `list` / `r
    - Identity：留空
 3. 点击 **Test**，连接通过后 **Save**。
 4. 在 Orca 中创建/打开一个 worktree，在 **“Run on”** 中选择刚添加的 `<name>.sbx` 目标；首次连接会在沙箱内安装 relay，等待完成。
+5. 操作者完成后告知 Agent 继续第 3 节验证。
+
+- 预期输出：Orca 目标页 Test 通过；worktree 的 “Run on” 选择 `<name>.sbx` 后 relay 安装完成。
+- 作用/影响/撤销：见下方说明。
+- 审批门：`需人工 GUI`（Agent 必须停下请操作者完成）。
 
 > 实测：在 Orca worktree 上完成上述步骤后，`orca host list` 出现：
 > `ssh target  _default_user_@<name>.sbx  ... connected` 与 `orca server _default_user_@<name>.sbx  linux  ->  --environment _default_user_@<name>.sbx`。
 
 - 作用：让 Orca 通过 SSH 连接沙箱，并在沙箱内启动 relay/Orca server；worktree 位于沙箱内（路径 `/home/agent/orca/workspaces/<repo>/<worktree>`）。
 - 影响：写入 Orca 的 SSH 目标设置；首次连接在沙箱内安装 relay 与托管扩展；在 worktree 中创建 git worktree 与 Orca 元数据。
-- 撤销：在 Orca 中移除目标/删除 worktree；沙箱内 relay 与 worktree 随 `sbx rm` 清除（`sbx setup ssh remove` 只移除宿主 SSH 配置）。
+- 撤销：在 Orca 中移除目标/删除 worktree；沙箱内 relay 与 worktree 随 `sbx rm` 清除（`sbx setup ssh remove` 只移除宿主 SSH 配置）。验证结束的清理清单见 `operations.md` 第 10 节与 `ai-agent-runbook.md` 第 6 节。
 
 ## 3. 验证 Orca CLI 与模型
 
@@ -56,6 +64,11 @@ orca agent installed --worktree name:<worktree> --environment _default_user_@<na
 # Pi 模型目录（期望含 gateway/<modelId>；默认 gateway/example/model-a）
 orca agent models --agent pi --worktree name:<worktree> --environment _default_user_@<name>.sbx --json
 ```
+
+- 前置条件：第 2 节 GUI 目标与 worktree 已由操作者创建。
+- 预期输出：`host list` 出现 `ssh target` 与 `orca server`；`installed` 的 agents 含 `pi`；`models` 含 `gateway/<modelId>`。
+- 作用/影响/撤销：只读查询。
+- 审批门：`Agent 可直接执行`。
 
 实测的 gateway 模型条目示例：
 
@@ -81,10 +94,16 @@ orca agent launch --agent pi \
   --surface terminal --json
 ```
 
-实测结果：
+- 前置条件：第 3 节模型列表正常；操作者已批准启动（产生一次模型请求）。
+- 预期输出（2026-12-28 实测）：
 - `outcome.kind = "terminal"`，`receipt.detail = "Started a terminal agent, as requested."`，`prompt.outcome = "handed-to-terminal"`。
 - Pi 会话文件写入卷：`/home/agent/.pi/agent/sessions/--home-agent-orca-workspaces-<repo>-<worktree>--/<timestamp>_<id>.jsonl`，含 `model_change`（`gateway` / `example/model-a`）、`thinking_level_change`（`high`）、用户 prompt 与 assistant 回复 `hello`。
 - `orca agent list --environment _default_user_@<name>.sbx --json` 显示该 terminal agent，`lastAssistantMessage: "hello"`，`title: "π - <worktree>"`。
+
+- 作用：在沙箱内启动 Pi terminal 会话并把 prompt 交给终端。
+- 影响：创建 Orca 终端标签；Pi 写入会话 JSONL（卷内）；可能创建/切换 worktree 分支。
+- 撤销：关闭 Orca 终端/标签；会话文件按需删除（谨慎）。
+- 审批门：`需人工确认`（触发模型请求与 Orca 会话写操作）。
 
 > **Chat surface**：部分客户端对 Pi 返回 `agent_launch_surface_unavailable`（“Pi can't open as a chat here because this client can't show this agent's chats. Start it in a terminal instead.”）。请使用 `--surface terminal`（或 Orca 设置中把 Pi 设为 terminal）。
 
@@ -106,6 +125,11 @@ orca-titlebar-spinner.ts
 orca terminal list --environment _default_user_@<name>.sbx --json
 orca terminal read --terminal <handle> --screen --environment _default_user_@<name>.sbx --json
 ```
+
+- 前置条件：第 4 节 `agent launch` 成功。
+- 预期输出：终端列表含该会话；screen 含 Pi TUI 底栏与回复。
+- 作用/影响/撤销：只读。
+- 审批门：`Agent 可直接执行`。
 
 实测渲染示例（节选）：
 
@@ -158,10 +182,11 @@ run ok 1s | avg 1 tok/s | cache 40% | turns 1 | ses: <1m | tok: 20.5k |  LSP Ina
 
 ## 9. Orca 相关宿主机写操作与影响
 
-| 操作 | 作用 | 影响 | 撤销/清理 |
-|---|---|---|---|
-| `sbx setup ssh` | 写 SSH 托管配置 | `~/.ssh/config` 托管块与 known_hosts | `sbx setup ssh remove` |
-| Orca GUI Add Target / Run on | 添加 SSH 目标并在沙箱安装 relay | 写 Orca 设置；沙箱内安装 relay/托管扩展；创建 worktree | Orca 中移除目标/worktree；`sbx rm` 清除沙箱内 relay/worktree |
-| `orca agent launch ... --surface terminal` | 启动 Pi 终端会话 | 创建 Orca 终端标签；Pi 写入会话 JSONL（卷内）；可能创建/切换 worktree 分支 | 关闭 Orca 终端/标签；删除会话文件（谨慎） |
-| `sbx stop <name>` | 停止沙箱 | 停止容器；Orca 终端断开；文件与卷保留 | `sbx exec <name> -- true` 或 `sbx run --name <name>` 启动 |
-| `sbx rm --force <name>` | 删除沙箱 | 删除容器、worktree 与沙箱内 relay；保留 `/home/agent/.pi/agent` 卷（会话/扩展/状态栏配置） | 同名重建挂回卷；Orca worktree 需重新建立 |
+| 操作 | 作用 | 影响 | 撤销/清理 | 审批门 |
+|---|---|---|---|---|
+| `sbx setup ssh` | 写 SSH 托管配置 | `~/.ssh/config` 托管块与 known_hosts | `sbx setup ssh remove` | `需人工确认` |
+| Orca GUI Add Target / Run on | 添加 SSH 目标并在沙箱安装 relay | 写 Orca 设置；沙箱内安装 relay/托管扩展；创建 worktree | Orca 中移除目标/worktree；`sbx rm` 清除沙箱内 relay/worktree | `需人工 GUI` |
+| `orca agent launch ... --surface terminal` | 启动 Pi 终端会话 | 创建 Orca 终端标签；Pi 写入会话 JSONL（卷内）；可能创建/切换 worktree 分支 | 关闭 Orca 终端/标签；删除会话文件（谨慎） | `需人工确认` |
+| `sbx stop <name>` | 停止沙箱 | 停止容器；Orca 终端断开；文件与卷保留 | `sbx exec <name> -- true` 或 `sbx run --name <name>` 启动 | `需人工确认` |
+| `sbx rm --force <name>` | 删除沙箱 | 删除容器、worktree 与沙箱内 relay；保留 `/home/agent/.pi/agent` 卷（会话/扩展/状态栏配置） | 同名重建挂回卷；Orca worktree 需重新建立 | `需人工确认` |
+| `bash scripts/sbx/pi-sbx.sh cleanup --name <name> --yes` | 清理验证环境（沙箱 + Herdr machine；可选卷/SSH） | 删除沙箱与 Herdr 注册；默认保留卷 | 同名重建；卷/SSH 配置无法由脚本恢复 | `需人工确认`（Orca target/worktree 仍需 `需人工 GUI` 移除） |

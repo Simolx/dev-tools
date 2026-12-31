@@ -10,6 +10,7 @@ import {
   buildSettingsPatch,
   mergeSettings,
   buildEnvRecord,
+  buildPstackModelsSheet,
 } from './config-lib.mjs';
 
 function writeJsonAtomic(file, value) {
@@ -17,6 +18,14 @@ function writeJsonAtomic(file, value) {
   fs.mkdirSync(dir, { recursive: true });
   const tmp = `${file}.${process.pid}.tmp`;
   fs.writeFileSync(tmp, `${JSON.stringify(value, null, 2)}\n`);
+  fs.renameSync(tmp, file);
+}
+
+function writeTextAtomic(file, text) {
+  const dir = path.dirname(file);
+  fs.mkdirSync(dir, { recursive: true });
+  const tmp = `${file}.${process.pid}.tmp`;
+  fs.writeFileSync(tmp, text);
   fs.renameSync(tmp, file);
 }
 
@@ -53,6 +62,7 @@ function main() {
   const modelsFile = path.join(agentDir, 'models.json');
   const settingsFile = path.join(agentDir, 'settings.json');
   const envFile = path.join(agentDir, '.pi-env.json');
+  const pstackModelsFile = path.join(agentDir, 'pstack-models.md');
 
   const existingSettings = readJsonFile(settingsFile);
   if (existingSettings !== undefined && (existingSettings === null || typeof existingSettings !== 'object' || Array.isArray(existingSettings))) {
@@ -68,6 +78,9 @@ function main() {
   writeJsonAtomic(modelsFile, modelsConfig);
   writeJsonAtomic(settingsFile, mergedSettings);
   writeJsonAtomic(envFile, envRecord);
+  if (args.packageProfile !== 'minimal' && !refreshOnly) {
+    writeTextAtomic(pstackModelsFile, buildPstackModelsSheet(args));
+  }
 
   const src = metadata.sources;
   const packageCount = Array.isArray(mergedSettings.packages) ? mergedSettings.packages.length : 0;

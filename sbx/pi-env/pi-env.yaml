@@ -2,8 +2,8 @@
 schemaVersion: "3"
 kind: mixin
 displayName: Pi environment
-description: "Pi Agent environment for Docker Sandboxes: custom model gateway, baseline Pi packages, skills, statusline, and language toolchains."
-version: "0.1.0"
+description: "Pi Agent environment for Docker Sandboxes: custom model gateway, baseline Pi packages (including pstack-claude), bundled skills (including the mattpocock stable set), Bun, statusline, and language toolchains."
+version: "0.3.0"
 requires: ["pi"]
 
 build: |
@@ -130,6 +130,7 @@ capabilities:
           - release-assets.githubusercontent.com:443
           - sh.rustup.rs:443
           - static.rust-lang.org:443
+          - releases.herdr.dev:443
           - '${{ kit.args.gatewayHost }}:${{ kit.args.gatewayPort }}'
       runtime:
         allow:
@@ -175,7 +176,7 @@ capabilities:
             - http_proxy
             - https_proxy
             - no_proxy
-          description: Install Poetry, fnm/Node, Rust, tools, skills, statusline, and Pi configuration
+          description: Install uv/Python, herdr-core, fnm/Node, Rust, tools, skills, statusline, and Pi configuration
       startup:
         - command: ["bash", "-c", "node /opt/pi-env/hooks/refresh-config.mjs"]
           user: agent
@@ -213,17 +214,18 @@ capabilities:
       content: |
         ## 全局规则（Pi 环境）
 
-        ### Python 依赖管理
+        ### Python 依赖与虚拟环境管理
 
-        任何项目需要执行 Python 命令或运行 Python 文件时，遵守以下规则：
+        任何项目需要执行 Python 命令、运行 Python 文件或管理 Python 依赖时，遵守以下规则：
 
         - 禁止将依赖包安装到全局/系统 Python 环境：不使用裸 `pip install`、`pip3 install`、`python -m pip install`（不带虚拟环境的调用一律视为全局安装）。
         - 禁止用 `pip install --user`、conda 装进 base 环境等方式绕过。
-        - 项目已有 `pyproject.toml`（Poetry 或 PEP 621 `[project]` 格式均可）：添加依赖用 `poetry add <package>`；安装已有依赖用 `poetry install`。
-        - 项目没有 Poetry 配置：先 `poetry init`（非交互），再 `poetry add`。
-        - 运行 Python 一律走项目虚拟环境：`poetry run python <script.py>`、`poetry run pytest`、`poetry run <command>`；长交互调试可用 `poetry shell`。
-        - 例外：确需全局可用的命令行工具（如 CLI 工具）用 `pipx install <tool>`，而非全局 pip。
-        - 本环境事实：系统 `python3` 为 Debian 13 的 3.13；默认 Python 版本/环境管理用 Poetry（`poetry python install <version>`、`poetry env use <version>`、`poetry install`、`poetry run`；项目 `.venv` 位于项目目录）；`uv` 可用（仅作解释器回退/可选）；无 conda/anaconda；多包 monorepo 中各子项目依赖加到各自 `pyproject.toml`，不要互相污染。
+        - 项目已有 `pyproject.toml`（uv 或 PEP 621 `[project]` 格式）：安装/同步依赖用 `uv sync`，添加依赖用 `uv add <package>`，运行用 `uv run <command>`（如 `uv run python <script.py>`、`uv run pytest`）；只需空虚拟环境时用 `uv venv`。
+        - 项目没有 uv 配置：先 `uv init`（非交互），再 `uv add <package>`；只需空虚拟环境时直接 `uv venv`。
+        - 项目内虚拟环境默认位于项目目录的 `.venv`（uv 默认行为）；长交互调试可用 `source .venv/bin/activate`。
+        - Poetry 格式（`[tool.poetry]`）项目：优先用 `uvx migrate-to-uv` 转换后执行 `uv sync`；不转换时用 `uv venv && uv pip install -e .`。
+        - 例外：确需全局可用的命令行工具（如 CLI 工具）用 `pipx install <tool>`，不要裸 `pip install`。
+        - 本环境事实：系统 `python3` 为 Debian 13 的 3.13；默认 Python 解释器由 uv 管理，`UV_PYTHON=3.15.3`；无 conda/anaconda；多包 monorepo 中各子项目依赖加到各自 `pyproject.toml`，不要互相污染。
         - 缺失系统库可用 `sudo apt-get update && sudo apt-get install -y <pkg>`（常见：`libpq-dev`、`libxml2-dev`、`libxslt1-dev`、`libjpeg-dev`、`zlib1g-dev`、`cmake`）；测试服务可用沙箱内 Docker（若镜像提供）或 apt 安装 postgresql-client/redis-tools。
 
         ### Node.js / Rust / 其他语言
@@ -239,4 +241,5 @@ capabilities:
         - 大改动先调研并给出方案/计划，再实现；实现后运行相关测试并如实报告结果。
         - code review 按可用技能输出严重级别、证据与建议；优先使用 `/review`、`/skill:code-review`、`/skill:open-code-review`、`/skill:security-audit`。
         - 提交前检查 `git diff`；不要修改挂载工作区之外的宿主文件。
+        - 首次在项目内使用 mattpocock 工程技能（如 `matt-code-review`、`matt-tdd`、`triage`、`to-spec`、`to-tickets`、`implement`、`implement-spec`）前，先在项目内运行 `/skill:setup-matt-pocock-skills` 完成该仓库的 issue tracker、triage 标签与 domain 文档配置；不要跳过或跨仓库复用配置。
         - 若项目存在 `.remember/remember.md`，会话开始先读取作为上次会话交接。

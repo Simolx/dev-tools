@@ -1,6 +1,9 @@
 # 故障排查
 
-按现象定位；先使用只读诊断命令，确认原因后再执行写操作。涉及宿主机写操作时附上作用/影响/撤销方式。
+按现象定位；先使用只读诊断命令（`Agent 可直接执行`），确认原因后再执行写操作。步骤模板与审批门标记见 `README.md`；涉及写操作时附上作用/影响/撤销与审批门。
+
+- 平台验证状态：macOS 为主要验证平台（kit 0.2.0 于 2026-12-31 完成沙箱创建、doctor、uv、Herdr TUI/App 与 cleanup 实机验证；真实模型调用因宿主 secret 被网关 401 拒绝未通过；Orca 回归本轮跳过。kit 0.3.0 新增 pstack-claude、mattpocock 27 技能、Bun 1.5.0、commander 缓存与 pstack 模型表，已于 2027-01-01 在 macOS sbx 沙箱实机通过 doctor、`pi list`、技能与 pstack 脚本冒烟，详见 `README.md`「验证状态」）；Linux 按文档推导未实测；Windows 未纳入支持矩阵（保留 `pi-sbx.ps1` 说明）。
+- 验证环境清理清单见本页第 9 节（与 `operations.md` 第 10 节、`herdr.md` 第 9 节、`ai-agent-runbook.md` 第 6 节一致）。
 
 ## 1. kit 构建与创建失败
 
@@ -17,16 +20,29 @@ docker buildx use sbx-builder
 docker buildx use desktop-linux   # 完成后恢复默认 builder
 ```
 
-| 命令 | 作用 | 影响 | 撤销 |
-|---|---|---|---|
-| `docker buildx create --name sbx-builder --driver docker-container` | 创建支持 OCI 的 builder | 写 `~/.docker/buildx`；首次构建拉取 `moby/buildkit:buildx-stable-1` 并启动 BuildKit 容器 | `docker buildx rm sbx-builder` |
-| `docker buildx use sbx-builder` / `docker buildx use desktop-linux` | 切换当前 builder | 修改当前默认 builder | 切回原 builder |
+| 命令 | 作用 | 影响 | 撤销 | 审批门 |
+|---|---|---|---|---|
+| `docker buildx create --name sbx-builder --driver docker-container` | 创建支持 OCI 的 builder | 写 `~/.docker/buildx`；首次构建拉取 `moby/buildkit:buildx-stable-1` 并启动 BuildKit 容器 | `docker buildx rm sbx-builder` | `需人工确认` |
+| `docker buildx use sbx-builder` / `docker buildx use desktop-linux` | 切换当前 builder | 修改当前默认 builder | 切回原 builder | `需人工确认` |
 
 ### 构建超时：`resolve image config for docker-image://docker.io/docker/sandbox-kit:3: DeadlineExceeded`
 
 - 原因：宿主机直连 Docker Hub 超时（常见于需要本地代理的网络），`docker pull` 走 Docker Desktop 代理但 `docker buildx` 客户端解析前端镜像时未走代理。
 - 处理：给执行 `sbx` 的进程设置宿主机代理（`HTTPS_PROXY`/`HTTP_PROXY`/小写变量，值为宿主机代理地址，如 `http://127.0.0.1:<proxy-port>`）；或确认 `sbx-builder` 可访问 registry。也可先 `docker pull docker.io/docker/sandbox-kit:3` 验证 Docker daemon 访问正常。
 - 影响：仅本次命令环境变量；不写入持久配置。
+
+### `sbx setup ssh` 报 `the sandboxd SSH endpoint is disabled or unavailable`
+
+- 原因：宿主 `feature.ssh` 未启用（macOS 实测 `sbx` v0.57.0 默认可能为禁用）。
+- 处理（审批门：`需人工确认`）：
+
+```bash
+sbx settings set feature.ssh true
+sbx daemon restart
+sbx setup ssh
+```
+
+- 作用/影响/撤销：开启 sandboxd SSH 端点并重启 daemon（运行中沙箱终端短暂中断；无沙箱时无影响）；撤销：`sbx settings unset feature.ssh && sbx daemon restart`。预期 `sbx setup ssh` 输出 `SSH Status: enabled`，`ssh <name>.sbx -- 'echo ok'` 返回 `ok`。
 
 ### `sbx kit validate --offline` 报 `this load path has no kit builder configured` / `spec.yaml is required`
 
@@ -45,12 +61,13 @@ sbx exec <name> -- cat /var/log/sbx-kits/pi-env/install-1.log
 sbx -D run -d --name <test-name> --kit ./sbx/pi-env ... sbx/pi:latest /tmp/ws
 ```
 
-- 常见历史问题：Poetry 2.5.3 的 `poetry config` 不支持 `--global`（已修复为 `poetry config virtualenvs.in-project true`）；如果本地旧版 hook 仍有该行，重建/更新 kit。
+- 常见历史问题：0.1.0 旧版 hook 使用 Poetry；0.2.0 已完全切换为 uv，如仍看到 `poetry` 报错请确认使用的是 kit 0.2.0 并重建沙箱（`sbx rm` + 同名创建，审批门：`需人工确认`）。
+- herdr-core 安装失败：查看 install 日志中的 `releases.herdr.dev` 请求；确认 `pi-env.yaml` `install.allow` 含 `releases.herdr.dev:443`。运行时不放行该域，不要在沙箱内直接运行安装脚本；见 `herdr.md` 第 5.2、7 节。
 
 ### 安装期网络请求被拒绝
 
 - 现象：创建输出末尾提示 `Network requests were blocked during this operation: ...`；apt/npm/pipx/rustup 失败。
-- 检查：`sbx policy log <name>`（按沙箱名位置参数）查看拒绝主机；核对 `sbx/pi-env/pi-env.yaml` 的 `install.allow` 是否包含所需主机；常见需放行：`deb.debian.org:80`、`dhi.io:80`、`registry.npmjs.org:443`、`pypi.org:443`、`files.pythonhosted.org:443`、`nodejs.org:443`、`github.com:443`、`codeload.github.com:443`、`objects.githubusercontent.com:443`、`release-assets.githubusercontent.com:443`、`sh.rustup.rs:443`、`static.rust-lang.org:443`、`<gatewayHost>:<gatewayPort>`。
+- 检查：`sbx policy log <name>`（按沙箱名位置参数）查看拒绝主机；核对 `sbx/pi-env/pi-env.yaml` 的 `install.allow` 是否包含所需主机；常见需放行：`deb.debian.org:80`、`dhi.io:80`、`registry.npmjs.org:443`、`pypi.org:443`、`files.pythonhosted.org:443`、`nodejs.org:443`、`github.com:443`、`codeload.github.com:443`、`objects.githubusercontent.com:443`、`release-assets.githubusercontent.com:443`、`sh.rustup.rs:443`、`static.rust-lang.org:443`、`releases.herdr.dev:443`（仅 install 阶段）、`<gatewayHost>:<gatewayPort>`。
 - 注意：`_http._tcp.gateway.docker.internal` 类警告可能来自沙箱内部探测，通常不影响创建；若后续步骤失败再排查。
 
 ## 2. 模型网关与密钥
@@ -58,6 +75,7 @@ sbx -D run -d --name <test-name> --kit ./sbx/pi-env ... sbx/pi:latest /tmp/ws
 | 现象 | 检查 | 处理 |
 |---|---|---|
 | `pi --list-models` 没有 `gateway/...` | `sbx exec <name> -- sh -lc 'echo ${#<apiKeyEnv>}'` 为 0；`sbx secret ls --host <host> --env-name <apiKeyEnv>` | 设置 secret（`models.md` 第 7 节）；已有沙箱需 `sbx rm` + 同名重建以注入占位符；`--sandbox` secret 需作用域正确 |
+| `pi -p` 或网关返回 `401 Consumer authentication failed.`，响应头 `X-Auth-Failure: key_auth:unknown_api_key` | `sbx secret ls` 中该 host 的 secret 存在但值被网关拒绝（过期/错误/与当前网关不匹配）；无 auth 时为 `missing_api_key` | 请操作者用隐藏输入重新设置/轮换 secret（用 `sbx secret set-custom --value-stdin` 对同 host/env 重新设置会更新现有 secret），然后重试；Agent 不读取或写入密钥 |
 | 误判 secret 存在 | `sbx secret ls` 无 secret 时输出 `No custom secrets found`（不是 `No secrets found`） | 以 `sbx secret ls --host ... --env-name ...` 实际输出为准；脚本/doctor 已兼容两种文案 |
 | 401 | URL 是否 `/v1`、模型 ID 精确、`apiKeyEnv` 与 `--env` 一致、host 与 `gatewayHost` 一致、header 是否匹配 | 修正参数/secret；`pi -p "Reply with the word hello."` 复测 |
 | 403 | 代理拒绝未绑定头的占位符；网关权限/额度 | 检查 `sbx secret set-custom --header ...` 绑定；查看网关权限；`sbx policy log <name>` |
@@ -80,26 +98,30 @@ sbx policy log <name>
 
 - 放行/撤销：
 
-| 命令 | 作用 | 影响 | 撤销 |
-|---|---|---|---|
-| `sbx policy allow network --sandbox <name> <host>` | 允许该沙箱访问 host | 写沙箱级本地策略 | `sbx policy rm network --sandbox <name> --resource <host>` |
-| `sbx policy rm network --sandbox <name> --resource <host>` | 删除规则 | 移除放行/拒绝规则 | 按需重新添加 |
+| 命令 | 作用 | 影响 | 撤销 | 审批门 |
+|---|---|---|---|---|
+| `sbx policy allow network --sandbox <name> <host>` | 允许该沙箱访问 host | 写沙箱级本地策略 | `sbx policy rm network --sandbox <name> --resource <host>` | `需人工确认` |
+| `sbx policy rm network --sandbox <name> --resource <host>` | 删除规则 | 移除放行/拒绝规则 | 按需重新添加 | `需人工确认` |
 
 - 默认拒绝的常见仓库：Maven Central `repo1.maven.org:443`、NuGet `api.nuget.org:443`、Swift `download.swift.org:443`；需要时按上表放行（可指定端口 `host:443`）。
 - 已放行（全局策略/pi kit）：PyPI、npm、crates.io/index.crates.io/static.crates.io、Go proxy/sum、RubyGems、Packagist、pub.dev、Hex、rustup/static.rust-lang.org、Docker Hub、GitHub 等；`deb.debian.org:80`/`dhi.io:80` 由 pi kit 放行。
 - 不要使用 `**` 通配放行。
 
-## 4. Python / Poetry / pip
+## 4. Python / uv / pip
 
 | 现象 | 原因/检查 | 处理 |
 |---|---|---|
-| `pip install requests` 失败：`Could not find an activated virtualenv (required)` | `PIP_REQUIRE_VIRTUALENV=true`（预期行为） | 使用 `poetry add` / `poetry run pip`；或先 `poetry env use 3.15.3` |
-| `poetry env use 3.15.3` 找不到 Python | `poetry python list` 是否含 3.15.3；`poetry python install 3.15.3` 是否成功 | 重新 `poetry python install 3.15.3`；失败则 `uv python install 3.15.3` + `poetry env use "$(uv python find 3.15.3)"` |
-| `poetry python install` 网络失败 | 代理/策略阻止 GitHub release assets | 检查 `sbx policy log <name>`；确认 install.allow 含 github/objects/release-assets；重试或使用 uv 回退 |
-| 源码构建缺少 `Python.h`/`libpq`/`lxml` | 缺少系统开发库 | `sudo apt-get install -y python3-dev libpq-dev libxml2-dev libxslt1-dev libjpeg-dev zlib1g-dev cmake` |
-| 镜像源不可达 | 自定义 `PIP_INDEX_URL`/`UV_INDEX_URL`/Poetry source 主机未放行 | `sbx policy allow network --sandbox <name> <mirror-host>`；不要写镜像凭据到仓库 |
-| 系统 Python 是 3.13 | 预期：Debian 13 系统 Python 保留；项目用 Poetry 管理 3.15.3 | 项目内 `poetry env use 3.15.3`；检查 `poetry env info --path` |
-| 虚拟环境不在项目内 | `POETRY_VIRTUALENVS_IN_PROJECT` 未生效 | `bash -lc 'echo $POETRY_VIRTUALENVS_IN_PROJECT'` 应为 `true`；`poetry config virtualenvs.in-project true`；检查 `/etc/sandbox-persistent.sh` |
+| `pip install requests` 失败：`Could not find an activated virtualenv (required)` | `PIP_REQUIRE_VIRTUALENV=true`（预期行为） | 用 `uv add <package>` + `uv sync`，或用 `uv run pip ...`/venv 内 pip |
+| `uv --version` 不是 0.14.0 或命令缺失 | pipx 安装失败或 PATH 未包含 `~/.local/bin` | `bash -lc 'command -v uv; uv --version'`；检查 `/var/log/sbx-kits/pi-env/install-1.log`；重建沙箱（审批门：`需人工确认`） |
+| `uv python find 3.15.3` 失败 | install hook 的 `uv python install 3.15.3` 未成功或网络被拒 | `bash -lc 'uv python install 3.15.3'` 重试；检查 `sbx policy log <name>`；确认 `github.com:443`/`objects.githubusercontent.com:443`/`release-assets.githubusercontent.com:443` 放行 |
+| `UV_PYTHON` 未生效（`bash -lc 'echo $UV_PYTHON'` 为空） | `/etc/sandbox-persistent.sh` 未写入或使用非登录 shell | 检查 `/etc/sandbox-persistent.sh` 的 `# pi-env: env` 片段应含 `export UV_PYTHON=3.15.3`；用 `bash -lc`；重建沙箱 |
+| 项目虚拟环境不在项目内 | 使用了其他工具或手动指定了外部 venv | uv 默认在项目目录创建 `.venv`；删除旧 venv 后 `uv sync`/`uv venv`；`ls -la .venv` 核对 |
+| Poetry 格式项目无法直接 `uv sync` | `pyproject.toml` 仍是 `[tool.poetry]` | 优先 `uvx migrate-to-uv` 后 `uv sync`；不转换时 `uv venv && uv pip install -e .` |
+| `uvx migrate-to-uv` 失败 | 网络/项目写法差异 | 检查 PyPI 放行与错误；回退 `uv venv && uv pip install -e .`；需要时手工转 PEP 621 |
+| 源码构建缺少 `Python.h`/`libpq`/`lxml` | 缺少系统开发库 | `sudo apt-get install -y python3-dev libpq-dev libxml2-dev libxslt1-dev libjpeg-dev zlib1g-dev cmake`（审批门：`需人工确认`） |
+| 镜像源不可达 | 自定义 `PIP_INDEX_URL`/`UV_INDEX_URL` 主机未放行 | `sbx policy allow network --sandbox <name> <mirror-host>`（审批门：`需人工确认`）；不要写镜像凭据到仓库 |
+| 系统 Python 是 3.13 | 预期：Debian 13 系统 Python 保留；项目默认解释器由 uv 提供 3.15.3 | 用 `uv run python -c "import sys; print(sys.version)"`；检查 `uv python find 3.15.3` 与 `UV_PYTHON` |
+| 旧版提示 `poetry: command not found` | kit 0.2.0 已移除 Poetry | 不要安装 Poetry；按 `global-config.md` 第 2 节使用 uv；旧沙箱需重建 |
 
 ## 5. Node / fnm / Rust
 
@@ -124,6 +146,20 @@ sbx policy log <name>
 | 语言服务器未被 `pi-lens` 发现 | 确认可执行文件在 PATH（`command -v rust-analyzer pyright-langserver typescript-language-server`）；`pi-lens` 会按项目语言查找；其他语言服务器（如 `gopls`、`clangd`、`jdtls`）需安装并放入 PATH；在 Pi 中用 `/lens-toggle` 或 `--no-lens` 检查 |
 | `pi --list-models` 为空/只有 anthropic | 见第 2 节 secret/模型配置；`pi --list-models` 依赖 `<apiKeyEnv>` 非空才列出 gateway 模型 |
 
+### 6.1 pstack-claude、mattpocock 技能与 Bun
+
+| 现象 | 原因/检查 | 处理 |
+|---|---|---|
+| `doctor` 报 `FAIL: bun (missing: 1.5.0)` / `bun: command not found` | `npm install -g bun@1.5.0` 失败或 PATH 未包含 npm 全局 bin | 读取 `/var/log/sbx-kits/pi-env/install-1.log`；确认 `registry.npmjs.org:443` 放行；重建沙箱；`bash -lc 'command -v bun; bun --version'` 应为 `1.5.0` |
+| `doctor` 报 `FAIL: package:pstack-claude` 或 `pstack-skill` 缺失 | `pi update --extensions` 未成功安装 git 包 | 检查 `settings.json` 是否含 `git:github.com/michael-denyer/pstack-claude@v1.0.4`；在沙箱内运行 `pi update --extensions`（审批门：`需人工确认`）；确认 `github.com:443` 可达；必要时重建 |
+| `doctor` 报 `FAIL: mattpocock-skills` | `~/.pi/agent/skills/` 缺少 27 个内置技能之一 | 确认使用的是 kit 0.3.0 且 `packageProfile=baseline`；检查 `sbx/pi-env/skills/` 是否包含对应技能；重建沙箱 |
+| `doctor` 报 `FAIL: commander-cache` | install hook 未找到 pstack 脚本目录或 `bun install --frozen-lockfile --production` 失败 | 确认 `pi update --extensions` 已安装 pstack 包（路径 `~/.pi/agent/git/github.com/michael-denyer/pstack-claude/plugins/pstack/skills/poteto-mode/scripts/`）；在沙箱内检查 `~/.cache/pstack/poteto-mode-tools/*/ready-*/node_modules/commander/package.json`；重建沙箱 |
+| pstack 技能调用 `watch-pr`/`ship-pr` 报需要 bun | 使用了 minimal profile 或 Bun 安装失败 | `bash -lc 'bun --version'` 应为 `1.5.0`；baseline 才安装 Bun；重建或手动 `npm install -g bun@1.5.0`（审批门：`需人工确认`） |
+| pstack 子代理报 `Unknown model` / `No Pi model mapped` | `~/.pi/agent/pstack-models.md` 缺失、被项目 `.claude/pstack-models.md` 覆盖，或 `pi models:` 未映射到网关模型 | 检查 `pi models: opus=<providerId>/<defaultModelId>` 等四个别名；重建沙箱生成默认表，或编辑该表；确认 `pi --list-models` 含目标模型（详见 `models.md` 6.1 节） |
+| mattpocock 工程技能提示先运行 `/setup-matt-pocock-skills` | 当前项目尚未配置 `docs/agents/*`（上游要求的 per-repo 配置） | 在项目内运行 `/skill:setup-matt-pocock-skills`，按提示选择 issue tracker（GitHub 需 `gh`，GitLab 需按需安装 `glab`）、triage 标签与 domain 文档布局；沙箱不预写项目文件 |
+| 技能名重复或 `/skill:tdd` 等歧义 | pstack 有 `tdd`/`teach`，kit 有 `code-review`；内置 mattpocock 已重命名 | 使用 `matt-code-review`、`matt-tdd`、`matt-teach` 调用内置 mattpocock 对应技能；pstack 的 `tdd`/`teach` 与 kit 的 `code-review` 保持原名；`pi` 启动日志若提示重名，检查是否手动复制了未重命名的上游技能 |
+| 想使用上游 `in-progress`/`misc` 技能 | 默认只内置稳定 27 个 | 按需运行 `npx skills@latest add mattpocock/skills --skill=<name>` 或复制到用户/项目技能目录（审批门：`需人工确认`）；`misc/git-guardrails-claude-code` 仅面向 Claude Code |
+
 ## 7. Orca 与终端
 
 | 现象 | 处理 |
@@ -138,19 +174,69 @@ sbx policy log <name>
 | 重建后 `Could not connect to the remote Orca runtime` | Orca worktree/relay 在沙箱根文件系统，随 `sbx rm` 删除；在 Orca GUI 重建 worktree/连接；会话文件仍在卷内；建议项目放宿主挂载路径 |
 | 模型 ID 含 `[` `]` | 使用无括号 ID；见 `models.md` |
 
+## 7.1 Herdr（`hc` / Herdr App）
+
+详细排错见 `herdr.md` 第 7 节；常见项速查：
+
+| 现象 | 检查/处理 |
+|---|---|
+| `herdr-core: command not found` / `hc: command not found` | `sbx exec <name> -- bash -lc 'herdr-core --version && hc --version'`；期望 `hc 0.1.23`；若无，确认 kit 0.2.0 与 install 日志，重建沙箱（审批门：`需人工确认`）或按 `herdr.md` 5.2 节 `sbx cp` 补装 |
+| `hc run --on <name>.sbx` 报 `machine_unknown: unknown machine "<name>.sbx"` | `hc 0.1.23` 默认以短名 `<name>` 注册 machine | 用 `hc machine ls --json` 的 `name`（默认 `<name>`）作为 `--on`/`hc machine rm`/cleanup 的 machine 名 |
+| `hc machine add` SSH 连接失败 | `ssh -o BatchMode=yes <name>.sbx -- echo ok`；`sbx setup ssh`（审批门：`需人工确认`）后重试 |
+| machine 显示 `needs_login` | `hc machine login <machine>`（审批门：`需人工确认`） |
+| 重建沙箱后 Herdr 显示旧 machine | `hc machine rm <name>` 后 `hc machine add <name>.sbx --temp`（或非 temp 以在 Herdr App 可见；审批门：`需人工确认`）；或运行 `cleanup` |
+| 安装期访问 `releases.herdr.dev` 被拒绝 | 确认 `pi-env.yaml` `install.allow` 含 `releases.herdr.dev:443`；更新 kit 后重建；运行时不放行该域 |
+| `herdr-app do space.new` 参数错误/machine 不存在 | `herdr-app commands` 查看参数；`hc machine ls --json` 确认 machine（短名 `<name>`）；`--temp` machine 不进入 Herdr App，需非 temp `hc machine add <name>.sbx` 或 Settings → Machines |
+| Herdr 中 Pi 报 `No API key found for the selected model` | 检查 `/etc/sandbox-persistent.sh` 是否含 `export <apiKeyEnv>`（kit 0.2.0 install hook 写入占位符）；重建沙箱并用 `hc exec --on <name> bash -lc 'echo ${#<apiKeyEnv>}'` 核对 |
+
 ## 8. 诊断命令速查
 
-| 命令 | 作用 | 影响/撤销 |
-|---|---|---|
-| `sbx ls` / `sbx inspect <name>` | 查看沙箱状态/配置 | 只读 |
-| `sbx exec <name> -- <cmd>` | 沙箱内检查 | 只影响沙箱；可能自动启动已停止沙箱 |
-| `sbx policy check network --sandbox <name> <host>:443` | 检查网络策略 | 只读 |
-| `sbx policy log <name>` | 查看代理放行/拒绝日志 | 只读 |
-| `sbx secret ls --host <host> --env-name <env>` | 检查 secret 存在性 | 只读；不要打印值 |
-| `sbx volume ls --sandbox <name>` | 查看保留卷 | 只读 |
-| `sbx kit validate ./sbx/pi-env ...` | 校验 kit（写操作，需审批） | 构建并使用缓存；可能创建 `sbx-kit-builder`；需 builder；缓存清理 `sbx kit builder rm` |
-| `node --test sbx/pi-env/tests/` / `bash scripts/sbx/tests/pi-sbx.test.sh` | 本地测试 | 只读/写临时目录 |
-| `sbx -D run ...` | 调试创建/安装输出 | 创建沙箱；清理 `sbx rm` |
-| `sbx diagnose` | 宿主机诊断 | 只读（按 CLI 行为） |
-| `cat /var/log/sbx-kits/.../install-*.log`（沙箱内） | 安装日志 | 只读 |
-| `cat /var/log/sbx-kit-startup.log`（沙箱内） | 启动日志（含元数据刷新） | 只读 |
+| 命令 | 作用 | 影响/撤销 | 审批门 |
+|---|---|---|---|
+| `sbx ls` / `sbx inspect <name>` | 查看沙箱状态/配置 | 只读 | `Agent 可直接执行` |
+| `sbx exec <name> -- <cmd>` | 沙箱内检查 | 只影响沙箱；可能自动启动已停止沙箱 | `Agent 可直接执行`（只读命令）/ `需人工确认`（写沙箱） |
+| `sbx policy check network --sandbox <name> <host>:443` | 检查网络策略 | 只读 | `Agent 可直接执行` |
+| `sbx policy log <name>` | 查看代理放行/拒绝日志 | 只读 | `Agent 可直接执行` |
+| `sbx secret ls --host <host> --env-name <env>` | 检查 secret 存在性 | 只读；不要打印值 | `Agent 可直接执行` |
+| `sbx volume ls --sandbox <name>` | 查看保留卷 | 只读 | `Agent 可直接执行` |
+| `sbx kit validate ./sbx/pi-env ...` | 校验 kit（写操作，需审批） | 构建并使用缓存；可能创建 `sbx-kit-builder`；需 builder；缓存清理 `sbx kit builder rm` | `需人工确认` |
+| `node --test sbx/pi-env/tests/` / `bash scripts/sbx/tests/pi-sbx.test.sh` | 本地测试 | 只读/写临时目录 | `Agent 可直接执行` |
+| `sbx -D run ...` | 调试创建/安装输出 | 创建沙箱；清理 `sbx rm` | `需人工确认` |
+| `sbx diagnose` | 宿主机诊断 | 只读（按 CLI 行为） | `Agent 可直接执行` |
+| `cat /var/log/sbx-kits/.../install-*.log`（沙箱内） | 安装日志 | 只读 | `Agent 可直接执行` |
+| `cat /var/log/sbx-kit-startup.log`（沙箱内） | 启动日志（含元数据刷新） | 只读 | `Agent 可直接执行` |
+
+## 9. 验证环境清理
+
+前置条件：已完成验证，并确认 `herdr-app ls`、`hc ls`、`sbx ls` 中哪些项属于本次验证。完整说明见 `operations.md` 第 10 节。
+
+1. **GUI 项（`需人工 GUI`）**：关闭 Herdr App 验证 space（GUI 或经确认的 `herdr-app do space.close`）；在 Orca 移除验证用 target/worktree/终端。
+2. **预览（`Agent 可直接执行`）**：
+
+```bash
+bash scripts/sbx/pi-sbx.sh cleanup --name <name> --dry-run
+```
+
+- 预期输出：打印 `+ sbx rm --force <name>`、`+ hc machine rm <name>`；可选 `--volume`/`--ssh-config` 预览；不调用 `sbx`/`hc`。
+- 作用/影响/撤销：只读。
+- 审批门：`Agent 可直接执行`。
+
+3. **执行（`需人工确认`）**：
+
+```bash
+bash scripts/sbx/pi-sbx.sh cleanup --name <name> --yes [--machine <alias>] [--volume] [--ssh-config]
+```
+
+- 前置条件：第 1 步完成；dry-run 已审阅；操作者批准。
+- 预期输出：`sbx rm --force <name>`；`hc machine rm <machine>`（未注册时打印 `Herdr machine '<machine>' is not registered; skipping hc machine rm`）；`--volume` 时删除保留卷；`--ssh-config` 时执行 `sbx setup ssh remove`；最后打印仍需人工处理项。
+- 作用/影响/撤销：删除沙箱（含沙箱内 herdr-core、Orca worktree/relay）；移除 Herdr machine 注册；默认保留卷；`--volume` 永久删除 `/home/agent/.pi/agent`（会话/配置/Pi 包，不可恢复）；`--ssh-config` 移除 `~/.ssh/config` 托管块（撤销：`sbx setup ssh`）。撤销：同名重建并重新 `hc machine add`；卷/SSH 配置无法由脚本恢复。
+- 审批门：`需人工确认`（非 TTY 需 `--yes`；`--volume` 有"永久删除"警告）。
+
+4. **收尾核对（`Agent 可直接执行`）**：`sbx ls --json`、`hc machine ls --json`、`sbx volume ls --sandbox <name>`、`herdr-app ls`。
+
+| 现象 | 处理 |
+|---|---|
+| `cleanup` 报 `hc not found` | 宿主机未安装 `hc`：脚本跳过 machine 移除并提示；按提示手动执行 `hc machine rm <machine>` 或安装 Herdr |
+| `cleanup` 提示 machine 未注册 | 正常（本次未用 Herdr 或已移除）；继续 |
+| `cleanup --volume` 提示没有保留卷 | 卷已被删除或从未创建；继续 |
+| `cleanup` 后 Orca/Herdr App 仍显示验证项 | 这些是 GUI 项，需按第 1 步由人在应用内关闭/移除 |

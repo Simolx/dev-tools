@@ -24,6 +24,7 @@ $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $RepoRoot = (Resolve-Path (Join-Path (Join-Path $ScriptDir '..') '..')).Path
 $script:KitDir = Join-Path (Join-Path $RepoRoot 'sbx') 'pi-env'
 $script:SbxBin = if ($env:SBX_BIN) { $env:SBX_BIN } else { 'sbx' }
+$script:HcBin = if ($env:HC_BIN) { $env:HC_BIN } else { 'hc' }
 $script:DryRun = $false
 $script:Yes = $false
 
@@ -384,7 +385,8 @@ function Cmd-Create {
   Write-Output "pi-sbx: Orca SSH target: $($name).sbx (user _default_user_; run 'sbx setup ssh' once on the host)"
 }
 
-function Get-DoctorRemoteScript([string]$Provider, [string]$Model, [string]$ApiKeyEnv, [string]$Models, [string]$PackageProfile) {
+function Get-DoctorRemoteScript([string]$Provider, [string]$Model, [string]$ApiKeyEnv, [string]$Models, [string]$PackageProfile, [string]$DefaultModel = '') {
+  if (-not $DefaultModel) { $DefaultModel = $Model }
   $template = @'
 set -f
 PROVIDER=__PROVIDER__
@@ -392,6 +394,7 @@ MODEL=__MODEL__
 API_KEY_ENV=__API_KEY_ENV__
 MODELS=__MODELS__
 PACKAGE_PROFILE=__PACKAGE_PROFILE__
+DEFAULT_MODEL=__DEFAULT_MODEL__
 pass() { printf 'CHECK|%s|PASS|%s\n' "$1" "$2"; }
 fail() { printf 'CHECK|%s|FAIL|%s\n' "$1" "$2"; }
 warn() { printf 'CHECK|%s|WARN|%s\n' "$1" "$2"; }
@@ -426,11 +429,12 @@ case "$pyv" in
   *3.13*) pass python3 "$pyv" ;;
   *) warn python3 "expected system 3.13, got $pyv" ;;
 esac
-check_nonempty python3-config python3-config --version
-check_contains poetry 2.5.3 poetry --version
-check_nonempty uv uv --version
+check_nonempty python3-config python3-config --prefix
+check_contains uv 0.14.0 uv --version
 check_contains ruff 0.17.8 ruff --version
-check_contains "poetry python" 3.15.3 poetry python list
+check_contains "uv python" 3.15.3 uv python find 3.15.3
+check_contains herdr-core 0.1.23 herdr-core --version
+check_contains hc 0.1.23 hc --version
 check_contains rustc 1.100.1 rustc --version
 check_nonempty cargo cargo --version
 check_nonempty rust-analyzer rust-analyzer --version
@@ -440,10 +444,25 @@ check_nonempty ocr ocr --version
 check_nonempty typescript-language-server typescript-language-server --version
 check_nonempty pyright pyright --version
 if [ "$PACKAGE_PROFILE" != "minimal" ]; then
+  check_nonempty git git --version
+  check_nonempty gh gh --version
+  check_nonempty jq jq --version
+  check_nonempty rg rg --version
+  check_contains bun 1.5.0 bun --version
   pilist=$(run_out pi list)
-  for token in pi-subagents superpowers pi-plan-mode rpiv-todo pi-web-access pi-lens pi-memory pi-statusline; do
+  for token in pi-subagents superpowers pstack-claude pi-plan-mode rpiv-todo pi-web-access pi-lens pi-memory pi-statusline; do
     if printf '%s' "$pilist" | grep -qF -- "$token"; then pass "package:$token" present; else fail "package:$token" missing; fi
   done
+  check_file_contains pstack-settings /home/agent/.pi/agent/settings.json 'git:github.com/michael-denyer/pstack-claude@v1.0.4'
+  check_file_contains pstack-skill /home/agent/.pi/agent/git/github.com/michael-denyer/pstack-claude/plugins/pstack/skills/poteto-mode/SKILL.md 'name: poteto-mode'
+  matt_missing=""
+  for skill in ask-matt matt-code-review codebase-design diagnosing-bugs domain-modeling grill-with-docs implement implement-spec improve-codebase-architecture pr prototype research retro setup-matt-pocock-skills matt-tdd to-spec to-tickets triage wayfinder wizard grill-me grilling handoff matt-teach to-questionnaire wait-what writing-for-agents; do
+    if [ ! -f "/home/agent/.pi/agent/skills/$skill/SKILL.md" ]; then matt_missing="$matt_missing $skill"; fi
+  done
+  if [ -z "$matt_missing" ]; then pass mattpocock-skills "27 present"; else fail mattpocock-skills "missing:$matt_missing"; fi
+  commander_cache=$(run_out sh -lc 'ls "$HOME"/.cache/pstack/poteto-mode-tools/*/ready-*/node_modules/commander/package.json 2>/dev/null | head -n 1')
+  if [ -n "$commander_cache" ]; then pass commander-cache "$commander_cache"; else fail commander-cache "missing commander cache"; fi
+  check_file_contains pstack-models /home/agent/.pi/agent/pstack-models.md "pi models: opus=$PROVIDER/$DEFAULT_MODEL"
 fi
 check_contains "mcp-gateway" mcp-gateway pi mcp list
 modellist=$(run_out pi --list-models)
@@ -456,7 +475,8 @@ check_file_contains defaultProvider "$SETTINGS" "\"defaultProvider\": \"$PROVIDE
 check_file_contains defaultModel "$SETTINGS" "\"defaultModel\": \"$MODEL\""
 check_file_contains modelOverrides "$SETTINGS" '"modelOverrides"'
 check_file_contains reserveTokens "$SETTINGS" '"reserveTokens"'
-check_file_contains AGENTS.md /home/agent/.pi/agent/AGENTS.md 'Python 依赖管理'
+check_file_contains AGENTS.md /home/agent/.pi/agent/AGENTS.md 'Python 依赖与虚拟环境管理'
+check_file_contains AGENTS.md-uv /home/agent/.pi/agent/AGENTS.md 'uv sync'
 if [ "$PACKAGE_PROFILE" != "minimal" ]; then
   if [ -f /home/agent/.pi/agent/extensions/pi-statusline/config.json ]; then
     pass statusline-config present
@@ -464,8 +484,8 @@ if [ "$PACKAGE_PROFILE" != "minimal" ]; then
     fail statusline-config missing
   fi
 fi
-envout=$(run_out bash -lc 'printf "%s %s" "$PIP_REQUIRE_VIRTUALENV" "$POETRY_VIRTUALENVS_IN_PROJECT"')
-if [ "$envout" = "true true" ]; then pass persistent-env "$envout"; else fail persistent-env "expected 'true true', got '$envout'"; fi
+envout=$(run_out bash -lc 'printf "%s %s" "$PIP_REQUIRE_VIRTUALENV" "$UV_PYTHON"')
+if [ "$envout" = "true 3.15.3" ]; then pass persistent-env "$envout"; else fail persistent-env "expected 'true 3.15.3', got '$envout'"; fi
 check_file_contains models.json /home/agent/.pi/agent/models.json "\"$PROVIDER\""
 check_file_contains apiKey /home/agent/.pi/agent/models.json "\$$API_KEY_ENV"
 '@
@@ -474,6 +494,7 @@ check_file_contains apiKey /home/agent/.pi/agent/models.json "\$$API_KEY_ENV"
   $remoteScript = $remoteScript.Replace('__API_KEY_ENV__', (ConvertTo-ShSingleQuoted $ApiKeyEnv))
   $remoteScript = $remoteScript.Replace('__MODELS__', (ConvertTo-ShSingleQuoted $Models))
   $remoteScript = $remoteScript.Replace('__PACKAGE_PROFILE__', (ConvertTo-ShSingleQuoted $PackageProfile))
+  $remoteScript = $remoteScript.Replace('__DEFAULT_MODEL__', (ConvertTo-ShSingleQuoted $DefaultModel))
   return $remoteScript
 }
 
@@ -516,12 +537,14 @@ function Cmd-Doctor {
   }
   $provider = [string]$info.providerId
   $model = [string]$info.modelId
+  $defaultModel = [string]$info.defaultModelId
   $gatewayHost = [string]$info.gatewayHost
   $gatewayPort = [string]$info.gatewayPort
   $apiKeyEnv = [string]$info.apiKeyEnv
   $packageProfile = [string]$info.packageProfile
   if (-not $gatewayPort) { $gatewayPort = '443' }
   if (-not $packageProfile) { $packageProfile = 'baseline' }
+  if (-not $defaultModel) { $defaultModel = $model }
   if (-not $provider -or -not $model -or -not $gatewayHost -or -not $apiKeyEnv) {
     [Console]::Error.WriteLine('FAIL: .pi-env.json is missing providerId/modelId/gatewayHost/apiKeyEnv')
     exit 1
@@ -548,7 +571,7 @@ function Cmd-Doctor {
     $failures++
   }
 
-  $remote = Get-DoctorRemoteScript $provider $model $apiKeyEnv ($models -join ' ') $packageProfile
+  $remote = Get-DoctorRemoteScript $provider $model $apiKeyEnv ($models -join ' ') $packageProfile $defaultModel
   $remoteResult = Invoke-SbxCapture @('exec', $name, '--', 'sh', '-lc', $remote)
   if ($remoteResult.ExitCode -ne 0) {
     Write-Output "FAIL: exec doctor checks (exit $($remoteResult.ExitCode))"
@@ -666,6 +689,123 @@ function Cmd-Rm {
   Write-Output "pi-sbx: list it with: sbx volume ls --sandbox $name"
 }
 
+function Cmd-Cleanup {
+  $name = ''
+  $machine = ''
+  $removeVolume = $false
+  $removeSsh = $false
+  for ($i = 0; $i -lt $Rest.Count; $i++) {
+    $opt = Split-Option $Rest[$i]
+    if (-not $opt.IsOption) { Fail "cleanup: unexpected argument: $($Rest[$i])" }
+    switch ($opt.Name) {
+      'name' { if ($opt.HasValue) { $name = $opt.Value } else { $name = Next-Value $Rest[$i] $i $Rest; $i++ } }
+      'machine' { if ($opt.HasValue) { $machine = $opt.Value } else { $machine = Next-Value $Rest[$i] $i $Rest; $i++ } }
+      'volume' { $removeVolume = $true }
+      'sshconfig' { $removeSsh = $true }
+      'dryrun' { $script:DryRun = $true }
+      'yes' { $script:Yes = $true }
+      'help' { Show-Usage; exit 0 }
+      default { Fail "cleanup: unknown argument: $($Rest[$i])" }
+    }
+  }
+  if (-not $name) { Fail 'cleanup: -Name is required' }
+  if (-not $machine) { $machine = $name }
+
+  if ($script:DryRun) {
+    Write-CmdLine @($script:SbxBin, 'rm', '--force', $name)
+    Write-CmdLine @($script:HcBin, 'machine', 'rm', $machine)
+    Note "removes sandbox '$name' (non-volume files, including sandbox herdr-core) and the Herdr machine registration '$machine'"
+    Note 'the /home/agent/.pi/agent volume is retained unless -Volume is given; a missing Herdr machine is skipped with a hint'
+    if ($removeVolume) {
+      Write-CmdLine @($script:SbxBin, 'volume', 'ls', '-q', '--sandbox', $name)
+      Write-CmdLine @($script:SbxBin, 'volume', 'rm', '--force', '<volume>')
+      Note 'PERMANENTLY deletes the retained /home/agent/.pi/agent volume (sessions, configuration, Pi packages); cannot be undone'
+    }
+    if ($removeSsh) {
+      Write-CmdLine @($script:SbxBin, 'setup', 'ssh', 'remove')
+      Note 'removes the ~/.ssh/config managed *.sbx block (undo: sbx setup ssh)'
+    }
+    Note 'still manual (GUI): close the Herdr App validation space(s); remove the Orca SSH target and worktree'
+    return
+  }
+
+  $prompt = "Remove sandbox '$name' and Herdr machine '$machine'?"
+  if ($removeVolume) {
+    $prompt = "Remove sandbox '$name', Herdr machine '$machine', and PERMANENTLY DELETE the /home/agent/.pi/agent volume?"
+  }
+  if ($removeSsh) { $prompt = "$prompt Also remove the sbx SSH config block?" }
+  Confirm-OrDie $prompt
+
+  $failures = 0
+  Invoke-Sbx @('rm', '--force', $name)
+
+  if ($null -eq (Get-Command $script:HcBin -ErrorAction SilentlyContinue)) {
+    Note "hc not found; skipping Herdr machine removal (run manually: hc machine rm $machine)"
+  } else {
+    $lsOut = (& $script:HcBin machine ls --json 2>$null | Out-String)
+    $lsExit = $LASTEXITCODE
+    if ($lsExit -ne 0) {
+      [Console]::Error.WriteLine("pi-sbx: warning: hc machine ls failed; skipping Herdr machine removal (run manually: hc machine rm $machine)")
+      $failures++
+    } else {
+      $flat = $lsOut -replace '\s+', ''
+      if ($flat.Contains("`"name`":`"$machine`"")) {
+        try {
+          Invoke-Raw $script:HcBin @('machine', 'rm', $machine)
+        } catch {
+          [Console]::Error.WriteLine("pi-sbx: warning: hc machine rm $machine failed; remove it manually")
+          $failures++
+        }
+      } else {
+        Note "Herdr machine '$machine' is not registered; skipping hc machine rm"
+      }
+    }
+  }
+
+  if ($removeVolume) {
+    Write-CmdLine @($script:SbxBin, 'volume', 'ls', '-q', '--sandbox', $name)
+    $volOut = (& $script:SbxBin volume ls -q --sandbox $name 2>$null | Out-String)
+    $volExit = $LASTEXITCODE
+    if ($volExit -ne 0) {
+      [Console]::Error.WriteLine('pi-sbx: warning: sbx volume ls failed; volume removal skipped')
+      $failures++
+    } else {
+      $vols = @($volOut -split "`r?`n" | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+      if ($vols.Count -eq 0) {
+        Note "no retained volumes found for sandbox '$name'; skipping volume removal"
+      } else {
+        foreach ($vol in $vols) {
+          try {
+            Invoke-Sbx @('volume', 'rm', '--force', $vol)
+          } catch {
+            [Console]::Error.WriteLine("pi-sbx: warning: sbx volume rm $vol failed")
+            $failures++
+          }
+        }
+      }
+    }
+  }
+
+  if ($removeSsh) {
+    try {
+      Invoke-Sbx @('setup', 'ssh', 'remove')
+    } catch {
+      [Console]::Error.WriteLine('pi-sbx: warning: sbx setup ssh remove failed')
+      $failures++
+    }
+  }
+
+  Write-Output "pi-sbx: cleanup finished for $name."
+  if (-not $removeVolume) {
+    Write-Output "pi-sbx: retained volume /home/agent/.pi/agent was kept; remove with: pi-sbx.ps1 cleanup -Name $name -Volume -Yes"
+  }
+  Write-Output 'pi-sbx: still manual (GUI): close the Herdr App validation space(s); remove the Orca SSH target and worktree.'
+  if ($failures -ne 0) {
+    [Console]::Error.WriteLine("pi-sbx: cleanup finished with $failures warning(s)")
+    exit 1
+  }
+}
+
 function Show-Usage {
   @'
 Usage: pi-sbx.ps1 <command> [options]
@@ -679,10 +819,12 @@ Commands:
   doctor -Name NAME [-DryRun]
   allow-host -Name NAME HOST [-DryRun] [-Yes]
   rm -Name NAME [-DryRun] [-Yes]
+  cleanup -Name NAME [-Machine MACHINE] [-Volume] [-SshConfig] [-DryRun] [-Yes]  (default machine: NAME)
 
 Both --flag value and -Flag value forms are accepted.
 Environment:
   SBX_BIN   path to the sbx executable (default: sbx)
+  HC_BIN    path to the hc (herdr-core) executable (default: hc)
 '@ | Write-Output
 }
 
@@ -699,6 +841,7 @@ try {
     'doctor' { Cmd-Doctor }
     'allow-host' { Cmd-AllowHost }
     'rm' { Cmd-Rm }
+    'cleanup' { Cmd-Cleanup }
     '-h' { Show-Usage }
     '--help' { Show-Usage }
     'help' { Show-Usage }

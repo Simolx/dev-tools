@@ -1,0 +1,141 @@
+#!/usr/bin/env bash
+# Fake `sbx` CLI for host-side verification of scripts/sbx/pi-sbx.sh.
+# Point SBX_BIN at this file. Never use it as proof of a real sandbox run.
+#
+# Knobs:
+#   SBX_STUB_LOG            append one "ARGS: [a] [b] ..." line per invocation
+#   SBX_STUB_STDIN          file receiving stdin when --value-stdin is passed
+#   SBX_STUB_SECRET_MISSING 1 = "No secrets found", 2 = "No custom secrets found"
+#   SBX_STUB_SECRET_ERROR   1 = secret ls exits 2
+#   SBX_STUB_LS_EMPTY       1 = `sbx ls --json` prints []
+#   SBX_STUB_SANDBOX_NAME   sandbox name reported by `sbx ls --json` (default pi-env-test)
+#   SBX_STUB_ENV_JSON       file returned by `sbx exec <name> -- cat ...`
+#   SBX_STUB_REMOTE_FILE    file receiving the remote `sh -lc` doctor script
+#   SBX_STUB_DOCTOR_FAIL    1 = remote doctor returns a FAIL line
+#   SBX_STUB_POLICY_DENIED  1 = policy check reports allowed:false
+#   SBX_STUB_VOLUMES_EMPTY  1 = `sbx volume ls -q --sandbox` prints nothing
+#   SBX_STUB_VOLUME_LS_FAIL 1 = `sbx volume ls -q --sandbox` exits 2
+set -uo pipefail
+
+log="${SBX_STUB_LOG:-/dev/null}"
+{
+  printf 'ARGS:'
+  for a in "$@"; do printf ' [%s]' "$a"; done
+  printf '\n'
+} >> "$log"
+
+has_stdin=0
+for a in "$@"; do
+  if [ "$a" = "--value-stdin" ]; then has_stdin=1; fi
+done
+if [ "$has_stdin" = "1" ]; then
+  cat > "${SBX_STUB_STDIN:-/dev/null}"
+fi
+
+case "${1:-}" in
+  secret)
+    case "${2:-}" in
+      ls)
+        if [ "${SBX_STUB_SECRET_ERROR:-0}" = "1" ]; then
+          echo "error: secret store unavailable" >&2
+          exit 2
+        elif [ "${SBX_STUB_SECRET_MISSING:-0}" = "2" ]; then
+          echo "No custom secrets found"
+        elif [ "${SBX_STUB_SECRET_MISSING:-0}" = "1" ]; then
+          echo "No secrets found"
+        else
+          echo "PLACEHOLDER  HOST  ENV"
+          echo "sbx-cs-test  gateway.example.com  PI_GATEWAY_API_KEY"
+        fi
+        ;;
+      set-custom)
+        echo "sbx-cs-test"
+        ;;
+    esac
+    ;;
+  run)
+    echo "sandbox created"
+    ;;
+  ls)
+    if [ "${SBX_STUB_LS_EMPTY:-0}" = "1" ]; then
+      echo "[]"
+    else
+      echo "[{\"name\":\"${SBX_STUB_SANDBOX_NAME:-pi-env-test}\"}]"
+    fi
+    ;;
+  inspect)
+    echo "sandbox inspect ok"
+    ;;
+  exec)
+    is_cat=0
+    is_lc=0
+    for a in "$@"; do
+      if [ "$a" = "cat" ]; then is_cat=1; fi
+      if [ "$a" = "-lc" ]; then is_lc=1; fi
+    done
+    if [ "$is_cat" = "1" ]; then
+      if [ -n "${SBX_STUB_ENV_JSON:-}" ]; then
+        cat "$SBX_STUB_ENV_JSON"
+      else
+        cat <<'JSON'
+{
+  "providerId": "gateway",
+  "modelId": "example/model-a",
+  "defaultModelId": "example/model-a",
+  "apiKeyEnv": "PI_GATEWAY_API_KEY",
+  "gatewayHost": "gateway.example.com",
+  "gatewayPort": 443,
+  "packageProfile": "baseline",
+  "models": ["example/model-a"]
+}
+JSON
+      fi
+    elif [ "$is_lc" = "1" ] && [ -n "${SBX_STUB_REMOTE_FILE:-}" ]; then
+      last_arg=""
+      for a in "$@"; do last_arg=$a; done
+      printf '%s\n' "$last_arg" > "$SBX_STUB_REMOTE_FILE"
+      echo "CHECK|pi|PASS|1.12.0"
+    elif [ "${SBX_STUB_DOCTOR_FAIL:-0}" = "1" ]; then
+      echo "CHECK|rustc|FAIL|expected 1.100.1"
+    else
+      echo "CHECK|pi|PASS|1.12.0"
+    fi
+    ;;
+  policy)
+    if [ "${2:-}" = "check" ]; then
+      if [ "${SBX_STUB_POLICY_DENIED:-0}" = "1" ]; then
+        echo '{"allowed": false, "reason": "No matching allow rule (default deny)"}'
+      else
+        echo '{"allowed": true}'
+      fi
+    else
+      echo "allowed"
+    fi
+    ;;
+  volume)
+    if [ "${2:-}" = "ls" ] && [ "${3:-}" = "-q" ]; then
+      if [ "${SBX_STUB_VOLUME_LS_FAIL:-0}" = "1" ]; then
+        echo "error: volume list failed" >&2
+        exit 2
+      fi
+      if [ "${SBX_STUB_VOLUMES_EMPTY:-0}" != "1" ]; then
+        echo "sandbox-volume-test"
+      fi
+    else
+      echo "/home/agent/.pi/agent  2g"
+    fi
+    ;;
+  rm)
+    echo "removed"
+    ;;
+  setup)
+    if [ "${2:-}" = "ssh" ] && [ "${3:-}" = "remove" ]; then
+      echo "ssh config removed"
+    else
+      echo "ssh configured"
+    fi
+    ;;
+  skills)
+    echo "skills added"
+    ;;
+esac

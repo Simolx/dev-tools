@@ -1,5 +1,7 @@
 # Pi Agent in Docker Sandboxes 环境设计方案
 
+> **历史文档**：已由 `docs/superpowers/specs/2026-12-31-pi-sbx-herdr-uv-spec.md` 取代，仅作历史参考（Poetry 已由 uv 替换，并新增 Herdr 接入）。
+
 日期：2026-12-27（状态栏决策更新 2026-12-28）
 状态：已确认（方案 A；状态栏采用 `@erichll/pi-statusline`）
 取代：旧 SSH 配方计划（本方案改为官方 `sbx/pi` workload + 环境 kit）

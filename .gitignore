@@ -889,3 +889,15 @@ cython_debug/
 #  option (not recommended) you can uncomment the following to ignore the entire idea folder.
 #.idea/
 
+
+# Local agent state and scratch (project .claude/skills and helpers stay tracked)
+.claude/settings.local.json
+.claude/todos/
+.claude/statsig/
+.claude/shell-snapshots/
+.claude/projects/
+.claude/debug/
+.claude/plans/
+.remember/
+.audit/
+todo.md
